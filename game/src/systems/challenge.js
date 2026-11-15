@@ -8,7 +8,7 @@
 // ============================================================
 import { CONFIG } from '../config.js';
 import { STAGE_SIZE, STAGE_COUNT } from '../data/levels.js';
-import { API_BASE_URL } from './backend.js';
+import { API_BASE_URL, getDeviceId } from './backend.js';
 
 // The twists. i18n keys: dc.twist.<key> (name) and dc.twist.<key>.info.
 export const DC_TWISTS = ['bombs', 'speed', 'boss', 'glass', 'nolvl'];
@@ -136,8 +136,8 @@ export function dcLoadTop(day) {
   });
 }
 
-export function dcSubmit(playerId, day, score) {
+export async function dcSubmit(playerId, day, score) {
   if (!playerId) return dcLoadTop(day).then(() => null);
-  return dcRequest('/api/challenge/score', { method: 'POST', body: JSON.stringify({ playerId, day, score }) })
+  return dcRequest('/api/challenge/score', { method: 'POST', body: JSON.stringify({ playerId, deviceId: await getDeviceId(), day, score }) })
     .then((r) => { dcLoadTop(day); return r; });
 }

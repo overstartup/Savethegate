@@ -45,7 +45,7 @@ async function request(path, opts = {}) {
 
 // A stable per-install id so the same phone always maps back to the
 // same server-side Player row across app restarts.
-async function getDeviceId() {
+export async function getDeviceId() {
   try {
     // 1. If running as a native Android/iOS app, use the actual hardware UUID
     if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Device) {
@@ -82,7 +82,7 @@ export const backend = {
   // Pushes local progress up so the leaderboard/admin panel stay current.
   async sync(playerId, patch) {
     if (!playerId) return null;
-    return request(`/api/players/${playerId}/sync`, { method: 'PUT', body: JSON.stringify(patch) });
+    return request(`/api/players/${playerId}/sync`, { method: 'PUT', body: JSON.stringify({ ...patch, deviceId: await getDeviceId() }) });
   },
 
   async getProfile(playerId) {
@@ -102,7 +102,7 @@ export const backend = {
     if (!playerId) return null;
     return request('/api/scores', {
       method: 'POST',
-      body: JSON.stringify({ playerId, score, stageReached }),
+      body: JSON.stringify({ playerId, deviceId: await getDeviceId(), score, stageReached }),
     });
   },
 
@@ -125,7 +125,7 @@ export const backend = {
       const res = await fetch(`${API_BASE_URL}/api/invite/claim`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerId, code }),
+        body: JSON.stringify({ playerId, deviceId: await getDeviceId(), code }),
       });
       if (res.ok) return await res.json();
       const text = (await res.text()).replace(/^"|"$/g, '');
@@ -138,6 +138,6 @@ export const backend = {
   // Collects the reward for friends who joined with this player's code.
   async collectInvites(playerId) {
     if (!playerId) return null;
-    return request('/api/invite/collect', { method: 'POST', body: JSON.stringify({ playerId }) });
+    return request('/api/invite/collect', { method: 'POST', body: JSON.stringify({ playerId, deviceId: await getDeviceId() }) });
   },
 };

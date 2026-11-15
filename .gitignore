@@ -17,3 +17,19 @@ extract_icons.py
 place_icons.py
 app-native/android/build_release.bat
 store-assets/release/
+
+# Debug captures and frame dumps (kept on disk, not in git)
+/animated_movement_frames/
+/direct_front_frames/
+/gameplay_frames/
+/gameplay_frames_deep/
+/graphics/
+/hero_grade_frames/
+/micro_frames/
+/procedural_frames/
+/gameplay_check/
+/*.png
+/*.gif
+!/app_icon.png
+/tools/*.png
+/tools/*.gif
