@@ -5,6 +5,7 @@ import { CONFIG } from '../config.js';
 import { tr, fitFont, isRtl, LANGS, getLang } from '../i18n.js';
 import { cfTarget } from './coinFx.js';
 import { COIN_PACKS } from '../data/shop.js';
+import { ANIM_SPEC } from '../data/anim_spec.js';
 import { LEVELS, STAGE_SIZE, STAGE_COUNT, STAGE_THEMES } from '../data/levels.js';
 import { drawHeroIcon } from '../render/hero.js';
 import { drawGun } from '../render/gun.js';
@@ -161,24 +162,40 @@ for (const name of ENEMY_SPRITE_NAMES) {
 // Stage 1 'Sea War' Ocean Horde enemy sprites (Snapper, Jelly, Urchin, Lanternfin, Pirate, Turtle, Kraken)
 // Baked movement frames (tools/make_enemy_frames.py): 8 looping frames per enemy.
 export const ANIM_FRAMES = {};
+// Stage 1's sea cast is drawn by the procedural rigs in render/species.js. The
+// baked AI frames read as muddy dark blobs at gameplay size, so these skins get
+// no bitmap frames at all and always go through their rig.
+export const PROCEDURAL_ANIM = new Set(['crab', 'jelly', 'urchin', 'lanternfin', 'pirate', 'turtle', 'kraken']);
 for (const name of ['goblin', 'troll', 'skeleton', 'slime', 'ogreBoss', 'imp', 'crab', 'urchin', 'pirate', 'jelly', 'kraken', 'turtle', 'lanternfin', 'frostling', 'snowblob', 'icebat', 'wraith', 'yeti', 'frostgiant', 'scarab', 'dustdevil', 'vulture', 'mummy', 'scorpion', 'sphinx', 'shardfox', 'mushling', 'moth', 'treant', 'crystalgolem', 'eldertreant', 'kobold', 'magma', 'firebat', 'emberknight', 'drake', 'dragon', 'finch', 'chick', 'toucan', 'owl', 'griffin', 'phoenix', 'gloomling', 'wisp', 'raven', 'witch', 'bramble', 'shadowstag', 'starsprite', 'bloom', 'seedling', 'comet', 'astral', 'moongolem', 'seraph', 'cogbot', 'gearball', 'drone', 'steamsoldier', 'juggernaut', 'chronos', 'shroomkin', 'sporeling', 'glowmoth', 'tiki', 'shroomgiant', 'serpent', 'ram', 'boulder', 'pebble', 'eagle', 'guard', 'ogre', 'mountainking', 'boar', 'puff', 'spore', 'dragonfly', 'bonecrawler', 'mossbear', 'bonedragon']) {
-  const frameCount = (new Set(['crab', 'jelly', 'urchin', 'lanternfin', 'pirate', 'turtle', 'kraken', 'yeti', 'snowblob', 'frostling', 'wraith', 'frostgiant', 'icebat'])).has(name) ? 16 : 8;
-  const frameIndices = Array.from({ length: frameCount }, (_, idx) => idx);
-  ANIM_FRAMES[name] = frameIndices.map((i) => {
-    const img = new Image();
-    img.src = `assets/sprites/anim/${name}_${i}.webp`;
-    return img;
-  });
+  const spec = ANIM_SPEC && ANIM_SPEC[name];
+  if (PROCEDURAL_ANIM.has(name)) {
+    // procedural rig only - never load a frame set for these
+    ANIM_FRAMES[name] = [];
+  } else if (spec && spec.frames && spec.frames.length) {
+    ANIM_FRAMES[name] = spec.frames.map((i) => {
+      const img = new Image();
+      img.src = `assets/sprites/anim/${name}_${i}.webp`;
+      return img;
+    });
+  } else {
+    const frameCount = (new Set(['yeti', 'snowblob', 'frostling', 'wraith', 'frostgiant', 'icebat'])).has(name) ? 16 : 8;
+    const frameIndices = Array.from({ length: frameCount }, (_, idx) => idx);
+    ANIM_FRAMES[name] = frameIndices.map((i) => {
+      const img = new Image();
+      img.src = `assets/sprites/anim/${name}_${i}.webp`;
+      return img;
+    });
+  }
 }
 
-export const SEA_SPRITE_NAMES = ['crab', 'jelly', 'urchin', 'lanternfin', 'pirate', 'turtle', 'kraken'];
+export const SEA_SPRITE_NAMES = ['crab', 'jelly', 'lanternfin', 'pirate', 'turtle', 'kraken'];
 export const SEA_SPRITES = {};
 export const ICE_SPRITE_NAMES = ['frostling', 'snowblob', 'icebat', 'wraith', 'yeti', 'frostgiant'];
 export const ICE_SPRITES = {};
 export const ALL_STAGE_SPRITES = {};
 
 export const STAGE_SPRITE_DIRS = {
-  sea: ['crab', 'jelly', 'urchin', 'lanternfin', 'pirate', 'turtle', 'kraken'],
+  sea: ['crab', 'jelly', 'lanternfin', 'pirate', 'turtle', 'kraken'],
   ice: ['frostling', 'snowblob', 'icebat', 'wraith', 'yeti', 'frostgiant'],
   desert: ['scarab', 'dustdevil', 'vulture', 'mummy', 'scorpion', 'sphinx'],
   crystal: ['shardfox', 'mushling', 'moth', 'treant', 'crystalgolem', 'eldertreant'],

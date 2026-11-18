@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'fs';
 const ORDER = [
   'src/config.js', 'src/lang/common.js', 'src/lang/menus.js', 'src/lang/pages.js', 'src/lang/game.js', 'src/lang/data.js',
   'src/lang/bosses.js', 'src/lang/stagefx.js', 'src/lang/tutorial.js', 'src/lang/armory2.js', 'src/lang/stars.js', 'src/lang/challenge.js', 'src/i18n.js',
-  'src/data/monsters.js', 'src/data/waves.js', 'src/data/levels.js', 'src/data/shop.js', 'src/data/upgrades.js', 'src/data/save.js',
+  'src/data/monsters.js', 'src/data/waves.js', 'src/data/levels.js', 'src/data/shop.js', 'src/data/upgrades.js', 'src/data/save.js', 'src/data/anim_spec.js',
   'src/input.js', 'src/entities/player.js', 'src/entities/spell.js',
   'src/entities/monster.js', 'src/entities/obstacle.js', 'src/entities/gate.js', 'src/entities/angel.js',
   'src/entities/enemyBullet.js', 'src/entities/ship.js',

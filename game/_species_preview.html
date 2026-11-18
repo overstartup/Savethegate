@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#06202c;overflow:hidden}
+canvas{display:block}
+</style></head><body><canvas id="c" width="1440" height="900"></canvas>
+<script type="module">
+import { SPECIES } from './src/render/species.js';
+window.SPECIES = SPECIES; // exposed for tools/measure_species_ink.py
+
+const names = ['crab','jelly','urchin','lanternfin','pirate','turtle','kraken'];
+const roles = { crab:'goblin', jelly:'slime', urchin:'slimeSmall', lanternfin:'imp', pirate:'skeleton', turtle:'troll', kraken:'ogreBoss' };
+const rOf = { goblin:16, slime:20, slimeSmall:12, imp:14, skeleton:18, troll:26, ogreBoss:38 };
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+
+function lighten(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const m = (v) => Math.round(v + (255 - v) * f);
+  return `rgb(${m(r)},${m(g)},${m(b)})`;
+}
+function darken(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return `rgb(${Math.round(r * (1 - f))},${Math.round(g * (1 - f))},${Math.round(b * (1 - f))})`;
+}
+function palette(c) {
+  const primary = c.primary || '#5cc8e8', dark = c.dark || '#123', glow = c.glow || '#fff';
+  return { primary, light: lighten(primary, 0.3), shade: darken(primary, 0.45), dark, glow, rim: glow };
+}
+
+const t0 = performance.now();
+function frame() {
+  const t = (performance.now() - t0) / 1000;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#06202c'; ctx.fillRect(0, 0, cv.width, cv.height);
+  const cellW = cv.width / 4, cellH = cv.height / 2;
+  names.forEach((name, i) => {
+    const col = i % 4, row = (i / 4) | 0;
+    const cx = col * cellW + cellW / 2, cy = row * cellH + cellH / 2 + 20;
+    const r = rOf[roles[name]];
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(4, 4);
+    const m = { r, x: 0, y: 0, anim: t * 9, seed: i * 3, squish: 0, vx: 20, type: roles[name], skin: name, action: null };
+    SPECIES[name].draw(ctx, m, palette(SPECIES[name].colors || {}), t, { x: -0.2, y: 0.9 });
+    ctx.restore();
+    ctx.fillStyle = '#9fd8ea'; ctx.font = '16px monospace';
+    ctx.fillText(`${name}  r=${r}`, col * cellW + 16, row * cellH + 26);
+  });
+  requestAnimationFrame(frame);
+}
+frame();
+</script></body></html>

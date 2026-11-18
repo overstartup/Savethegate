@@ -93,6 +93,30 @@ export function tintedImage(img, tint) {
   return c;
 }
 
+// Flat dark contour of a sprite, cached per image. Every enemy gets the same
+// 1-3px inked edge, so the horde keeps a readable silhouette on busy stage
+// backgrounds (and on top of its own glow / particles). The contour follows
+// the sprite's alpha, so lures and magic auras keep their shape.
+const crContourCache = new WeakMap();
+export function silhouetteImage(img, color = '#0a0614') {
+  if (!img || !img.width) return img;
+  let c = crContourCache.get(img);
+  if (c) return c;
+  c = document.createElement('canvas');
+  c.width = img.naturalWidth || img.width;
+  c.height = img.naturalHeight || img.height;
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0, c.width, c.height);
+  // NOTE: no getImageData here - play.html runs from file://, where reading
+  // pixels from a drawn image taints the canvas and throws. A plain
+  // source-in fill keeps the sprite's own alpha and needs no pixel access.
+  g.globalCompositeOperation = 'source-in';
+  g.fillStyle = color;
+  g.fillRect(0, 0, c.width, c.height);
+  crContourCache.set(img, c);
+  return c;
+}
+
 // Menacing eyes for the whole cast: narrow slanted almonds set in a dark
 // socket under a heavy brow, a hot glowing iris with a slit pupil that
 // tracks the Guardian. (Same signature as the old round cartoon eyes;
@@ -653,6 +677,12 @@ const CREATURE_DRAW = {
 const FACE_RIGHT = new Set(['goblin', 'lanternfin']);
 const FACE_LEFT = new Set(['turtle']);
 
+// Skins that are always drawn by their procedural rig (render/species.js) and
+// must never fall back to a bitmap sprite. Stage 1's sea cast lives here: the
+// baked AI frames read as muddy dark blobs at gameplay size, while the rigs stay
+// crisp, bright and articulated at any scale.
+const PROCEDURAL_SKINS = new Set(['crab', 'jelly', 'urchin', 'lanternfin', 'pirate', 'turtle', 'kraken']);
+
 function crBody(ctx, m, tint, t, look, batImg, pal, extraRot = 0, extraScale = 1, enemyImg = null) {
   const sp = m.skin && SPECIES[m.skin];
   const r = m.r;
@@ -677,12 +707,17 @@ function crBody(ctx, m, tint, t, look, batImg, pal, extraRot = 0, extraScale = 1
   ctx.scale(pop * (1 + sq) * extraScale, pop * (1 - sq) * extraScale);
 
   // Select sprite: PRIORITY TO FRAME-BY-FRAME ANIMATION (m.frameImg)
-  const masterImg = (typeof ALL_STAGE_SPRITES !== 'undefined' && ALL_STAGE_SPRITES[m.skin || m.type])
-    || (typeof SEA_SPRITES !== 'undefined' && m.skin && SEA_SPRITES[m.skin])
-    || (typeof ICE_SPRITES !== 'undefined' && m.skin && ICE_SPRITES[m.skin])
-    || (sp && sp.sprite)
-    || enemyImg;
-  const spriteImg = m.frameImg || (masterImg && (masterImg.naturalWidth || masterImg.width) ? masterImg : null);
+  // Procedural-only skins (the whole sea cast) skip the bitmap path entirely, so
+  // they can never fall through to a stale frame or the wrong stage's sprite.
+  const noSprite = PROCEDURAL_SKINS.has(m.skin);
+  const masterImg = noSprite ? null
+    : ((typeof ALL_STAGE_SPRITES !== 'undefined' && ALL_STAGE_SPRITES[m.skin || m.type])
+      || (typeof SEA_SPRITES !== 'undefined' && m.skin && SEA_SPRITES[m.skin])
+      || (typeof ICE_SPRITES !== 'undefined' && m.skin && ICE_SPRITES[m.skin])
+      || (sp && sp.sprite)
+      || enemyImg);
+  const spriteImg = noSprite ? null
+    : (m.frameImg || (masterImg && (masterImg.naturalWidth || masterImg.width) ? masterImg : null));
 
   if (spriteImg) {
     const isSwimmer = m.skin === 'jelly' || m.skin === 'lanternfin' || m.skin === 'kraken' || m.skin === 'turtle' || m.skin === 'serpent' || m.skin === 'urchin';
@@ -716,8 +751,18 @@ function crBody(ctx, m, tint, t, look, batImg, pal, extraRot = 0, extraScale = 1
         ctx.restore();
       }
     } else {
-      // For authentic frame-by-frame: subtle banking tilt during attack burst
-      // No sideways tilt during burst
+      // For frame-by-frame sprites the artwork carries the pose, but it still
+      // needs a little life so it doesn't read as a static sticker. Only
+      // vertical bob + a tiny breathing scale - never tilt sideways, and
+      // never fights the drawn frames (no extra scale pops).
+      const isSwimmer = m.skin === 'jelly' || m.skin === 'lanternfin' || m.skin === 'kraken' || m.skin === 'turtle' || m.skin === 'serpent' || m.skin === 'urchin';
+      const breatheT = (t * 2.4) + (m.seed || 0) * 0.37;
+      const bob = isSwimmer
+        ? Math.sin(breatheT) * r * 0.05
+        : Math.abs(Math.sin((m.anim || 0) * 4.2)) * r * 0.06;
+      const breath = 1 + Math.sin(breatheT * 1.3) * 0.018;
+      ctx.translate(0, -bob);
+      ctx.scale(breath, breath);
     }
 
     // Draw the frame-by-frame creature sprite
@@ -725,8 +770,13 @@ function crBody(ctx, m, tint, t, look, batImg, pal, extraRot = 0, extraScale = 1
     // Upright posture - no sideways tilting
     const aspect = spriteImg.width / spriteImg.height;
     const mult = (m.boss && m.skin === 'kraken') ? 2.55 : (m.boss && m.skin === 'frostgiant') ? 2.45 : (m.boss ? 2.4 : (m.skin === 'crab' || m.skin === 'frostling' ? 2.7 : (m.type === 'troll' ? 2.5 : (m.type === 'imp' ? 2.3 : 2.2))));
-    const h = r * mult * (m.type === 'slimeSmall' ? 0.72 : 1);
+    const fk = (m.animFit && Array.isArray(m.animFit)) ? (m.animFit[0] || 1) : 1;
+    const fy = (m.animFit && Array.isArray(m.animFit)) ? (m.animFit[1] || 0) : 0;
+    const h0 = r * mult * (m.type === 'slimeSmall' ? 0.72 : 1);
+    const h = h0 * fk;
     const w = h * aspect;
+    // keep the feet planted while the size correction scales about the centre
+    const yOff = -fy * h0;
 
     let drawImg = spriteImg;
     if (pal?.flashAmt && pal.flashAmt > 0.3) {
@@ -736,7 +786,15 @@ function crBody(ctx, m, tint, t, look, batImg, pal, extraRot = 0, extraScale = 1
     }
     ctx.imageSmoothingEnabled = true;
     if (ctx.imageSmoothingQuality) ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(drawImg, -w / 2, -h / 2, w, h);
+    // Inked contour: one scaled silhouette behind the sprite. Thickness is
+    // tied to the drawn height, so small fry get ~1.5px and bosses ~5px.
+    const edge = Math.min(5, Math.max(1.5, h * 0.032));
+    const contour = silhouetteImage(spriteImg);
+    if (contour && contour !== spriteImg) {
+      ctx.drawImage(contour, -w / 2 - edge, yOff - h / 2 - edge, w + edge * 2, h + edge * 2);
+    }
+    ctx.drawImage(drawImg, -w / 2, yOff - h / 2, w, h);
+    m.spriteH = h;
     ctx.restore();
 
     // Fallback over-appendages (ONLY when !m.frameImg)
@@ -753,7 +811,18 @@ function crBody(ctx, m, tint, t, look, batImg, pal, extraRot = 0, extraScale = 1
       }
     }
   } else if (sp) {
+    // Procedural rig. `grow` lets a rig fill the same footprint the old bitmap
+    // sprite used (tools/measure_species_ink.py measures the ink box), and the
+    // slow breath keeps it alive even while standing still.
+    const grow = sp.grow || 1;
+    const breathe = 1 + Math.sin(t * 3.2 + (m.seed || 0) * 0.6) * 0.02;
+    ctx.save();
+    ctx.scale(grow * breathe, grow * breathe);
     sp.draw(ctx, m, pal, t, look);
+    ctx.restore();
+    // ink.top is the distance from the rig origin up to the top of the drawing,
+    // in r-units: the HP bar uses spriteH to sit exactly above the art.
+    if (sp.ink) m.spriteH = -2 * sp.ink.top * grow * r;
   } else if (batImg && m.type === 'imp') {
     const img = tintedImage(batImg, tint?.primary);
     const size = r * 2.5;

@@ -25,6 +25,7 @@ import { audio } from './systems/audio.js';
 import { renderHUD, buttonAt, BUTTONS } from './ui/hud.js';
 import { renderMenu, renderLevelClear, LC_TIMES, renderVictory, renderGameOver, GAMEOVER_BUTTONS, renderRewards, REWARDS_BUTTONS, navHit, setNavBadges, drawBottomNav, renderShop, SHOP_BUTTONS, MENU_BUTTONS, END_MENU_BUTTON, renderUpgrades, UPGRADE_BUTTONS, unitDialog, unitDialogRows, renderLeaderboard, LEADERBOARD_BUTTONS, renderSettings, SETTINGS_BUTTONS, PRIVACY_URL, homeLayout, homePlayRect, CONTINUE_CLOSE_BUTTON, CONTINUE_CARD_RECT, CONTINUE_PLAY_BUTTON, envIcon, renderPause, PAUSE_BUTTONS, renderPlacementBanner, PLACEMENT_CONTINUE_BUTTON, BG_IMAGES, KENNEY_SEA, KENNEY_PIRATE, KENNEY_CASTLE, DESERT_PLANTS, ICE_GLACIAL, BAT_FRAMES, BAT_FRAME_COUNT, ENEMY_SPRITES, ANIM_FRAMES, STAGE_PICK_BUTTONS, PAUSE_STAGE_BUTTONS } from './ui/screens.js';
 import { drawGun } from './render/gun.js';
+import { ANIM_SPEC } from './data/anim_spec.js';
 import { drawUnitArt, drawStoneWall, unitRanks } from './render/units.js';
 import { Announcer } from './ui/announce.js';
 import { st3Bind, st3Begin, st3Track, st3Award, st3CardTick, st3MenuTap, st3EatRelease } from './ui/levelStars.js';
@@ -2395,14 +2396,21 @@ function drawMonster(m) {
   const animKey = m.boss ? (m.skin || 'ogreBoss') : (m.skin || (m.type === 'slimeSmall' ? 'slime' : m.type));
   const animSet = ANIM_FRAMES[animKey];
   let animImg = null;
+  let animFit = null;
   if (animSet && animSet.length > 0) {
-    const frameIndex = Math.floor((m.anim || 0) * 1.5 + (m.seed || 0)) % animSet.length;
+    const spec = ANIM_SPEC && ANIM_SPEC[animKey];
+    const fps = (spec && spec.fps) ? spec.fps : 6;
+    const levelTime = (state && typeof state.levelTime === 'number') ? state.levelTime : (performance.now() / 1000);
+    const seedOffset = Math.floor((m.seed || 0) % animSet.length);
+    const frameIndex = (Math.floor(levelTime * fps) + seedOffset) % animSet.length;
     const candidate = animSet[frameIndex];
     if (candidate && candidate.complete && candidate.naturalWidth) {
       animImg = candidate;
+      if (spec && spec.fit && spec.fit[frameIndex]) animFit = spec.fit[frameIndex];
     }
   }
   m.frameImg = animImg;
+  m.animFit = animFit;
   drawCreature(ctx, m, tint, state ? state.levelTime : performance.now() / 1000, look, batImg, enemyImg);
   if (m.bzMini) bzDrawCrown(ctx, m, state ? state.levelTime : 0);
   // Blood-line: every enemy that takes more than one hit shows it, always
@@ -2411,22 +2419,31 @@ function drawMonster(m) {
   // motif); very tanky late-stage enemies (trolls, bosses) fall back to a
   // slim bar so the row doesn't overflow the sprite.
   if (m.maxHp > 1 && !m.boss) {
-    const py = m.y - m.r - 9;
-    const w = Math.max(26, m.r * 1.4);
-    const h = 4;
-    // Dark slot background
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(m.x - w / 2, py - h / 2, w, h, 2);
-    else ctx.fillRect(m.x - w / 2, py - h / 2, w, h);
-    ctx.fill();
-    // Smooth blood line fill
+    const gh = m.spriteH || m.r * 2.2;
+    const py = m.y - gh / 2 - 8;
+    const w = Math.max(28, m.r * 1.5);
+    const h = 5;
+    const x = m.x - w / 2;
     const fillFrac = Math.max(0, Math.min(1, m.hp / m.maxHp));
+    // Dark slot with a 1px ink outline: reads on bright ice, dark cave and
+    // busy sea backgrounds alike.
+    ctx.fillStyle = 'rgba(10,6,20,0.78)';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x - 1, py - h / 2 - 1, w + 2, h + 2, 3.5);
+    else ctx.fillRect(x - 1, py - h / 2 - 1, w + 2, h + 2);
+    ctx.fill();
     if (fillFrac > 0) {
+      const fw = Math.max(h, w * fillFrac);
       ctx.fillStyle = '#ff5d7a';
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(m.x - w / 2, py - h / 2, w * fillFrac, h, 2);
-      else ctx.fillRect(m.x - w / 2, py - h / 2, w * fillFrac, h);
+      if (ctx.roundRect) ctx.roundRect(x, py - h / 2, Math.min(w, fw), h, 2.5);
+      else ctx.fillRect(x, py - h / 2, Math.min(w, fw), h);
+      ctx.fill();
+      // gloss on the top third of the fill, so the blood line looks lit
+      ctx.fillStyle = 'rgba(255,255,255,0.30)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x + 1, py - h / 2 + 0.5, Math.max(0, Math.min(w, fw) - 2), h * 0.38, 1.5);
+      else ctx.fillRect(x + 1, py - h / 2 + 0.5, Math.max(0, Math.min(w, fw) - 2), h * 0.38);
       ctx.fill();
     }
   }

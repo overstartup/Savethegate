@@ -3194,21 +3194,24 @@ function spUrchin(ctx, m, pal, t, look) {
   ctx.translate(0, -bounce);
 
   // 1. Radiating needle spines with animated twitch and breathing pulse
-  const spineCount = 16;
-  const pulse = Math.sin(t * 8 + (m.seed || 0)) * 0.1;
+  const spineCount = 24;
+  const pulse = Math.sin(t * 8 + (m.seed || 0)) * 0.08;
   for (let k = 0; k < spineCount; k++) {
     const baseAngle = (k / spineCount) * SP_TAU;
-    // Walk spine stepping wobble + coil outward extension
-    const wobble = Math.sin(walk + k * 0.8) * 0.12;
+    const wobble = Math.sin(walk + k * 0.7) * 0.1;
     const a = baseAngle + wobble;
-    const isLong = k % 2 === 0;
-    const len = r * (isLong ? 1.25 : 0.95) * (1 + coil * 0.28 + pulse);
+    const isLong = k % 3 === 0;
+    const isMid = k % 3 === 1;
+    const len = r * (isLong ? 1.45 : (isMid ? 1.15 : 0.85)) * (1 + coil * 0.25 + pulse);
     const ca = Math.cos(a), sa = Math.sin(a);
     const px = -sa, py = ca;
-    const baseW = r * 0.11;
+    const baseW = r * (isLong ? 0.10 : 0.07);
 
-    // Spine body
-    ctx.fillStyle = isLong ? pal.primary : pal.shade;
+    // Spine body with a gradient from dark base to glowing tip
+    const grad = ctx.createLinearGradient(ca * r * 0.4, sa * r * 0.4, ca * len, sa * len);
+    grad.addColorStop(0, pal.shade || pal.dark);
+    grad.addColorStop(1, pal.primary);
+    ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.moveTo(ca * r * 0.45 + px * baseW, sa * r * 0.45 + py * baseW);
     ctx.lineTo(ca * len, sa * len);
@@ -3220,11 +3223,9 @@ function spUrchin(ctx, m, pal, t, look) {
     // Bioluminescent energy bead on needle tip
     ctx.fillStyle = pal.glow;
     ctx.beginPath();
-    ctx.arc(ca * len, sa * len, r * (isLong ? 0.07 : 0.05) * (1 + coil * 0.5), 0, SP_TAU);
+    ctx.arc(ca * len, sa * len, r * (isLong ? 0.08 : 0.05) * (1 + coil * 0.5), 0, SP_TAU);
     ctx.fill();
-    if (coil > 0 || isLong) {
-      drawGlow(ctx, ca * len, sa * len, r * 0.16, pal.glow, 0.45 + coil * 0.4);
-    }
+    drawGlow(ctx, ca * len, sa * len, r * (isLong ? 0.20 : 0.12), pal.glow, 0.55 + coil * 0.35);
   }
 
   // 2. Central spherical armored carapace with multi-stop 3D shading
@@ -3232,6 +3233,13 @@ function spUrchin(ctx, m, pal, t, look) {
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.65, 0, SP_TAU);
   }, pal, r * 0.72);
+  // Inked rim so the silhouette matches the painted sea cast
+  ctx.strokeStyle = pal.dark; ctx.lineWidth = Math.max(1.5, r * 0.06);
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.65, 0, SP_TAU); ctx.stroke();
+  // Rim light highlight
+  ctx.strokeStyle = pal.glow; ctx.globalAlpha = A * 0.35; ctx.lineWidth = Math.max(1, r * 0.03);
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.62, -Math.PI * 0.75, -Math.PI * 0.2); ctx.stroke();
+  ctx.globalAlpha = A;
 
   // 3. Carapace gem node studs & specular crystal highlights
   ctx.fillStyle = pal.light;
@@ -3247,6 +3255,7 @@ function spUrchin(ctx, m, pal, t, look) {
   crEyes(ctx, 0, -r * 0.04, r * 0.18, r * 0.24, look, crBlink(m, t), pal.dark, coil, pal.dark);
 
   // 5. Menacing toothy chatter mouth with glowing maw
+  m.spriteH = r * 2.9;
   ctx.fillStyle = pal.dark;
   ctx.beginPath();
   const mouthH = r * (0.05 + (coil ? 0.12 : Math.abs(Math.sin(walk * 1.5)) * 0.06));
@@ -3270,10 +3279,13 @@ function spUrchin(ctx, m, pal, t, look) {
 // ----------------------------------------------------------- registry ----
 // name is shown on the boss bar for bosses.
 export const SPECIES = {
-  crab: { draw: spCrab, colors: { primary: '#ff6f52', dark: '#521a14', glow: '#fff0d4' } },
-  jelly: { draw: spJelly, colors: { primary: '#f472d0', dark: '#4c1d70', glow: '#67e8f9' } },
-  pirate: { draw: spPirate, colors: { primary: '#38bdf8', dark: '#0369a1', glow: '#a5f3fc' } },
-  kraken: { draw: spKraken, get name() { return tr('d.boss.kraken'); }, colors: { primary: '#a855f7', dark: '#3b0764', glow: '#38bdf8' } },
+  // Stage 1 sea cast: procedural rigs only. `grow` scales the rig to the
+  // footprint the old bitmap used, `ink` is the measured ink box in r-units
+  // (see tools/measure_species_ink.py) and drives the HP bar height.
+  crab: { draw: spCrab, grow: 1.2, ink: { top: -1.4, h: 2.15 }, colors: { primary: '#ff6f52', dark: '#521a14', glow: '#fff0d4' } },
+  jelly: { draw: spJelly, grow: 1.0, ink: { top: -0.9, h: 2.4 }, colors: { primary: '#f472d0', dark: '#4c1d70', glow: '#67e8f9' } },
+  pirate: { draw: spPirate, grow: 1.0, ink: { top: -1.3, h: 2.3 }, colors: { primary: '#38bdf8', dark: '#0369a1', glow: '#a5f3fc' } },
+  kraken: { draw: spKraken, grow: 1.0, ink: { top: -1.2, h: 3.35 }, get name() { return tr('d.boss.kraken'); }, colors: { primary: '#a855f7', dark: '#3b0764', glow: '#38bdf8' } },
   frostling: { draw: spFrostling },
   snowblob: { draw: spSnowblob },
   wraith: { draw: spWraith },
@@ -3338,8 +3350,8 @@ export const SPECIES = {
   mantis: { draw: spMantis },
   mossbear: { draw: spMossBear },
   flytrap: { draw: spFlytrap, get name() { return tr('d.boss.flytrap'); } },
-  lanternfin: { draw: spLanternfin, colors: { primary: '#06b6d4', dark: '#0e7490', glow: '#fef08a' } },
-  turtle: { draw: spTurtle, colors: { primary: '#34d399', dark: '#064e3b', glow: '#a7f3d0' } },
+  lanternfin: { draw: spLanternfin, grow: 1.0, ink: { top: -1.75, h: 2.7 }, colors: { primary: '#06b6d4', dark: '#0e7490', glow: '#fef08a' } },
+  turtle: { draw: spTurtle, grow: 1.1, ink: { top: -1.05, h: 2.15 }, colors: { primary: '#34d399', dark: '#064e3b', glow: '#a7f3d0' } },
   icebat: { draw: spIceBat, colors: { primary: '#6a9ac8', dark: '#14243a', glow: '#dff6ff' } },
   firebat: { draw: spFireBat, colors: { primary: '#8a2a1a', dark: '#1a0604', glow: '#ffb347' } },
   vulture: { draw: spVulture, colors: { primary: '#5a4436', dark: '#1a120c', glow: '#ffd23d' } },
@@ -3353,5 +3365,5 @@ export const SPECIES = {
   shroomgiant: { draw: spShroomGiant, colors: { primary: '#8a3ad0', dark: '#1a0630', glow: '#7affe0' } },
   bonecrawler: { draw: spBonecrawler, colors: { primary: '#d8d0ae', dark: '#1a2210', glow: '#9aff7a' } },
   bonedragon: { draw: spBoneDragon, get name() { return tr('d.boss.bonedragon'); }, colors: { primary: '#d8d0ae', dark: '#1a2210', glow: '#b8ff7a' } },
-  urchin: { draw: spUrchin, colors: { primary: '#c084fc', dark: '#581c87', glow: '#67e8f9' } },
+  urchin: { draw: spUrchin, grow: 1.0, ink: { top: -1.75, h: 3.3 }, colors: { primary: '#c084fc', dark: '#581c87', glow: '#67e8f9' } },
 };
