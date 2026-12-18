@@ -5,6 +5,9 @@ using Pomelo.EntityFrameworkCore.MySql.Infrastructure;
 using Google.Apis.AndroidPublisher.v3;
 using Google.Apis.Auth.OAuth2;
 using Google.Apis.Services;
+using System.Security.Cryptography;
+using static GateWall.Data.GameRules;
+using System.Text;
 using System.Text.Json.Nodes;
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,9 +17,9 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHttpClient();
 
-var connectionString = builder.Configuration.GetConnectionString("Default");
-if (string.IsNullOrWhiteSpace(connectionString))
-    throw new InvalidOperationException("ConnectionStrings:Default is not set (use the ConnectionStrings__Default env var).");
+// No fallback password: the app refuses to start without a configured connection string.
+var connectionString = builder.Configuration.GetConnectionString("Default")
+    ?? throw new InvalidOperationException("ConnectionStrings:Default is not set (use the ConnectionStrings__Default env var).");
 builder.Services.AddDbContext<GateWallDbContext>(opt =>
     opt.UseMySql(connectionString, new MySqlServerVersion(new Version(8, 0, 36))));
 
@@ -46,7 +49,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<GateWallDbContext>();
     // No EF migration history for the MySQL provider yet (backend moved off
     // SQLite for the Coolify/shared-MySQL deploy) — EnsureCreated builds the
-    // schema straight from the current model, including the HasData seed.
+    // schema straight from the current model.
     db.Database.EnsureCreated();
     // EnsureCreated doesn't add tables to an existing database, so tables
     // added after the first deploy are created here (no-op once they exist).
@@ -96,36 +99,6 @@ app.MapRazorPages();
 
 // ---- API Helpers --------------------------------------------------------
 static PlayerDto ToDto(Player p) => new(p.Id, p.Name, p.Email, p.RecoveryCode, p.Coins, p.PowerLevel, p.SpeedLevel, p.FireRateLevel, p.CurrentStage, p.Stickers, p.AdsRemoved);
-
-// Invite codes are derived from the player id (no extra column): "G" +
-// base-36 of an offset multiple, so codes look random but decode exactly.
-// Must match inviteCode() in the game (systems/rewards.js).
-static string InviteCode(int id)
-{
-    const string digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    long n = (long)id * 7919 + 12345;
-    var s = "";
-    do { s = digits[(int)(n % 36)] + s; n /= 36; } while (n > 0);
-    return "G" + s;
-}
-
-static int? DecodeInviteCode(string? code)
-{
-    if (string.IsNullOrWhiteSpace(code)) return null;
-    code = code.Trim().ToUpperInvariant();
-    if (!code.StartsWith('G') || code.Length < 2 || code.Length > 12) return null;
-    const string digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    long n = 0;
-    foreach (var ch in code[1..])
-    {
-        var d = digits.IndexOf(ch);
-        if (d < 0) return null;
-        n = n * 36 + d;
-    }
-    n -= 12345;
-    if (n <= 0 || n % 7919 != 0) return null;
-    return (int)(n / 7919);
-}
 
 static string GenerateRecoveryCode()
 {
@@ -178,6 +151,7 @@ app.MapPut("/api/players/{id:int}/sync", async (int id, SyncRequest req, GateWal
     var player = await db.Players.FindAsync(id);
     if (player is null) return Results.NotFound();
     if (player.IsBanned) return Results.Forbid();
+    if (!OwnsDevice(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
     if (!string.IsNullOrWhiteSpace(req.Name)) player.Name = req.Name!.Trim().Substring(0, Math.Min(14, req.Name!.Trim().Length));
     if (req.Email is not null) player.Email = string.IsNullOrWhiteSpace(req.Email) ? null : req.Email.Trim();
@@ -198,7 +172,7 @@ app.MapPut("/api/players/{id:int}/sync", async (int id, SyncRequest req, GateWal
 
 app.MapGet("/api/players/{id:int}", async (int id, GateWallDbContext db) =>
 {
-    // Public view: never the recovery code or email (those go only to the owner at register).
+    // Public view: never the recovery code, email or device id.
     var player = await db.Players.FindAsync(id);
     if (player is null) return Results.NotFound();
 
@@ -224,7 +198,12 @@ app.MapPost("/api/players/recover", async (RecoverRequest req, GateWallDbContext
     if (player.IsBanned) return Results.Forbid();
 
     var existingOnDevice = await db.Players.FirstOrDefaultAsync(p => p.DeviceId == req.DeviceId && p.Id != player.Id);
-    if (existingOnDevice is not null) db.Players.Remove(existingOnDevice);
+    if (existingOnDevice is not null)
+    {
+        // Keep the coins this phone earned on its old account; the rest of that account goes.
+        player.Coins += existingOnDevice.Coins;
+        db.Players.Remove(existingOnDevice);
+    }
 
     player.DeviceId = req.DeviceId;
     player.LastSeenAt = DateTime.UtcNow;
@@ -242,20 +221,9 @@ app.MapPost("/api/store/verify", async (StoreVerificationRequest req, GateWallDb
     if (player is null) return Results.NotFound("Unknown PlayerId");
     if (player.IsBanned) return Results.Forbid();
 
-    // Replay protection: a coin pack pays once. A restored remove_ads
-    // receipt re-confirms the entitlement for the player who bought it.
-    var processed = await db.ProcessedReceipts.FirstOrDefaultAsync(r => r.TransactionId == req.TransactionId);
-    if (processed is not null)
-    {
-        if (req.ProductId == "remove_ads" && processed.PlayerId == req.PlayerId)
-        {
-            player.AdsRemoved = true;
-            await db.SaveChangesAsync();
-            return Results.Ok(ToDto(player));
-        }
-        return Results.Conflict("Transaction already processed.");
-    }
-
+    // The store's own purchase id is the replay key. The client's TransactionId
+    // is never used for this: a new value on an old receipt must not pay again.
+    string? storeId = null;
     bool isValid = false;
     var requireRealVerification = config.GetValue<bool>("Store:RequireRealVerification", true);
 
@@ -265,27 +233,32 @@ app.MapPost("/api/store/verify", async (StoreVerificationRequest req, GateWallDb
         {
             var secret = config["Store:AppleSharedSecret"];
             if (string.IsNullOrEmpty(secret)) return Results.StatusCode(500);
-            
+
             var client = httpClientFactory.CreateClient();
             // Apple's field name is hyphenated, so it can't be an anonymous-type property.
             var payload = new Dictionary<string, string> { ["receipt-data"] = req.ReceiptToken, ["password"] = secret };
+            // Production only. A sandbox receipt answers 21007 here and is refused.
             var response = await client.PostAsJsonAsync("https://buy.itunes.apple.com/verifyReceipt", payload);
             var json = await response.Content.ReadFromJsonAsync<JsonNode>();
-            
-            int status = json?["status"]?.GetValue<int>() ?? -1;
-            
-            if (status == 21007) // Sandbox receipt sent to production
+
+            if (json?["status"]?.GetValue<int>() != 0)
             {
-                response = await client.PostAsJsonAsync("https://sandbox.itunes.apple.com/verifyReceipt", payload);
-                json = await response.Content.ReadFromJsonAsync<JsonNode>();
-                status = json?["status"]?.GetValue<int>() ?? -1;
-            }
-            
-            if (status != 0) 
-            {
-                logger.LogWarning($"Apple verify failed. Status: {status}");
+                logger.LogWarning("Apple verify failed. Status: {Status}", json?["status"]?.ToJsonString());
                 return Results.BadRequest("Verification failed.");
             }
+
+            // The receipt must be for this app and must contain this product.
+            var receipt = json?["receipt"];
+            if (receipt?["bundle_id"]?.GetValue<string>() != StorePacks.BundleId) return Results.BadRequest("Verification failed.");
+            var ids = (receipt?["in_app"]?.AsArray() ?? new JsonArray())
+                .Where(i => i?["product_id"]?.GetValue<string>() == req.ProductId)
+                .Select(i => i?["transaction_id"]?.GetValue<string>())
+                .OfType<string>()
+                .ToList();
+            // Prefer a purchase that is not paid yet. A restored one is matched below.
+            var paid = await db.ProcessedReceipts.Where(r => ids.Contains(r.TransactionId)).Select(r => r.TransactionId).ToListAsync();
+            storeId = ids.FirstOrDefault(id => !paid.Contains(id)) ?? ids.FirstOrDefault();
+            if (storeId is null) return Results.BadRequest("Verification failed.");
             isValid = true;
         }
         else if (req.Platform == "google")
@@ -301,7 +274,7 @@ app.MapPost("/api/store/verify", async (StoreVerificationRequest req, GateWallDb
             Google.Apis.Http.IConfigurableHttpClientInitializer credential;
             if (!string.IsNullOrWhiteSpace(keyJson))
             {
-                credential = GoogleCredential.FromJson(keyJson).CreateScoped(AndroidPublisherService.Scope.Androidpublisher);
+                credential = CredentialFactory.FromJson<ServiceAccountCredential>(keyJson).ToGoogleCredential().CreateScoped(AndroidPublisherService.Scope.Androidpublisher);
             }
             else
             {
@@ -319,22 +292,21 @@ app.MapPost("/api/store/verify", async (StoreVerificationRequest req, GateWallDb
                 HttpClientInitializer = credential,
                 ApplicationName = "SaveTheGate"
             });
-            
-            try 
+
+            try
             {
                 var request = service.Purchases.Products.Get(packageName, req.ProductId, req.ReceiptToken);
                 var purchase = await request.ExecuteAsync();
-                
-                if (purchase.PurchaseState == 0) // 0 = Purchased
+
+                if (purchase.PurchaseState != 0) // 0 = Purchased
                 {
-                    isValid = true;
-                }
-                else 
-                {
-                    logger.LogWarning($"Google verify failed. State: {purchase.PurchaseState}");
+                    logger.LogWarning("Google verify failed. State: {State}", purchase.PurchaseState);
                     return Results.BadRequest("Purchase not complete.");
                 }
-            } 
+                // Google's purchase token is unique per purchase. Hashed to fit the key column.
+                storeId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(req.ReceiptToken)));
+                isValid = true;
+            }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Google verify exception.");
@@ -348,39 +320,62 @@ app.MapPost("/api/store/verify", async (StoreVerificationRequest req, GateWallDb
     }
     else
     {
-        logger.LogInformation($"Mocking successful verification for product {req.ProductId} on {req.Platform}.");
+        // Development only (Store:RequireRealVerification=false): nothing is checked.
+        logger.LogInformation("Mocking successful verification for product {ProductId} on {Platform}.", req.ProductId, req.Platform);
+        storeId = req.TransactionId;
         isValid = true;
     }
 
-    if (isValid)
+    if (!isValid || storeId is null) return Results.BadRequest("Invalid receipt.");
+
+    // Replay protection: a store purchase pays once. A restored remove_ads
+    // receipt re-confirms the entitlement for the player who bought it.
+    var processed = await db.ProcessedReceipts.FirstOrDefaultAsync(r => r.TransactionId == storeId);
+    if (processed is not null)
     {
-        // Apply the purchase
-        if (req.ProductId == "remove_ads")
+        if (req.ProductId == "remove_ads" && processed.PlayerId == req.PlayerId)
         {
             player.AdsRemoved = true;
+            await db.SaveChangesAsync();
+            return Results.Ok(ToDto(player));
         }
-        else if (req.ProductId.StartsWith("coins_"))
-        {
-            // coins per pack — fixed here (must match game/src/data/shop.js);
-            // deliberately not read from config so a stale server setting
-            // can't pay the wrong amount
-            var amount = StorePacks.Coins.GetValueOrDefault(req.ProductId);
-            if (amount <= 0) return Results.BadRequest("Unknown product.");
-            player.Coins += amount;
-        }
-
-        db.ProcessedReceipts.Add(new ProcessedReceipt
-        {
-            TransactionId = req.TransactionId,
-            Platform = req.Platform,
-            PlayerId = req.PlayerId
-        });
-
-        await db.SaveChangesAsync();
-        return Results.Ok(ToDto(player));
+        return Results.Conflict("Transaction already processed.");
     }
 
-    return Results.BadRequest("Invalid receipt.");
+    // Apply the purchase. Coins per pack are fixed here (must match game/src/data/shop.js),
+    // not read from config, so a stale server setting can't pay the wrong amount.
+    if (req.ProductId == "remove_ads")
+    {
+        player.AdsRemoved = true;
+    }
+    else if (req.ProductId.StartsWith("coins_"))
+    {
+        var amount = StorePacks.Coins.GetValueOrDefault(req.ProductId);
+        if (amount <= 0) return Results.BadRequest("Unknown product.");
+        player.Coins += amount;
+    }
+    else
+    {
+        return Results.BadRequest("Unknown product.");
+    }
+
+    db.ProcessedReceipts.Add(new ProcessedReceipt
+    {
+        TransactionId = storeId,
+        Platform = req.Platform,
+        PlayerId = req.PlayerId
+    });
+
+    try
+    {
+        await db.SaveChangesAsync();
+    }
+    catch (DbUpdateException)
+    {
+        // Two requests for the same purchase raced. The unique key let only one through.
+        return Results.Conflict("Transaction already processed.");
+    }
+    return Results.Ok(ToDto(player));
 })
 .WithName("VerifyStoreReceipt")
 .AllowAnonymous()
@@ -406,7 +401,7 @@ app.MapGet("/api/invite/{id:int}", async (int id, GateWallDbContext db) =>
 app.MapPost("/api/invite/claim", async (InviteClaimRequest req, GateWallDbContext db, IConfiguration config) =>
 {
     var player = await db.Players.FindAsync(req.PlayerId);
-    if (player is null || player.IsBanned) return Results.NotFound("Unknown player.");
+    if (player is null || player.IsBanned || !OwnsDevice(player, req.DeviceId)) return Results.NotFound("Unknown player.");
     var inviterId = DecodeInviteCode(req.Code);
     if (inviterId is null || inviterId == player.Id) return Results.BadRequest("That code doesn't work.");
     var inviter = await db.Players.FindAsync(inviterId.Value);
@@ -419,7 +414,15 @@ app.MapPost("/api/invite/claim", async (InviteClaimRequest req, GateWallDbContex
     var coins = config.GetValue<int?>("Invite:FriendGets") ?? 500;
     db.InviteClaims.Add(new InviteClaim { InviterId = inviter.Id, InviteeId = player.Id });
     player.Coins += coins;
-    await db.SaveChangesAsync();
+    try
+    {
+        await db.SaveChangesAsync();
+    }
+    catch (DbUpdateException)
+    {
+        // Two claims for the same invitee raced. The unique InviteeId let only one through.
+        return Results.Conflict("You already used an invite code.");
+    }
     return Results.Ok(new InviteGrant(coins, inviter.Name));
 })
 .WithName("ClaimInvite")
@@ -429,7 +432,7 @@ app.MapPost("/api/invite/claim", async (InviteClaimRequest req, GateWallDbContex
 app.MapPost("/api/invite/collect", async (InviteCollectRequest req, GateWallDbContext db, IConfiguration config) =>
 {
     var player = await db.Players.FindAsync(req.PlayerId);
-    if (player is null || player.IsBanned) return Results.NotFound();
+    if (player is null || player.IsBanned || !OwnsDevice(player, req.DeviceId)) return Results.NotFound();
     var each = config.GetValue<int?>("Invite:YouGet") ?? 1000;
     // Flip the unpaid claims in one statement; only the rows this call flipped are paid.
     var flipped = await db.InviteClaims
@@ -451,6 +454,9 @@ app.MapPost("/api/scores", async (ScoreSubmission req, GateWallDbContext db) =>
     var player = await db.Players.FindAsync(req.PlayerId);
     if (player is null) return Results.NotFound("Unknown PlayerId — call /api/players/register first.");
     if (player.IsBanned) return Results.Forbid();
+    if (!OwnsDevice(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (!ScoreOk(req.Score, req.StageReached)) return Results.BadRequest("Bad score.");
+    if (await TooSoonForScore(db, req.PlayerId)) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
 
     var entry = new ScoreEntry { PlayerId = req.PlayerId, Score = req.Score, StageReached = req.StageReached };
     db.Scores.Add(entry);
@@ -504,10 +510,12 @@ static bool ChallengeDayOk(string? day)
 app.MapPost("/api/challenge/score", async (ChallengeScoreSubmission req, GateWallDbContext db) =>
 {
     if (!ChallengeDayOk(req.Day)) return Results.BadRequest("Bad day.");
-    if (req.Score < 0) return Results.BadRequest("Bad score.");
+    if (!ScoreOk(req.Score, 1)) return Results.BadRequest("Bad score.");
     var player = await db.Players.FindAsync(req.PlayerId);
     if (player is null) return Results.NotFound("Unknown PlayerId — call /api/players/register first.");
     if (player.IsBanned) return Results.Forbid();
+    if (!OwnsDevice(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (await TooSoonForScore(db, req.PlayerId)) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
 
     var entry = new ChallengeScore { PlayerId = req.PlayerId, Day = req.Day, Score = req.Score };
     db.ChallengeScores.Add(entry);
@@ -523,21 +531,25 @@ app.MapGet("/api/challenge/top", async (string day, int? count, GateWallDbContex
     if (!ChallengeDayOk(day)) return Results.BadRequest("Bad day.");
     var n = count is null or <= 0 ? 10 : Math.Min(count.Value, 50);
 
-    var candidates = await db.ChallengeScores
-        .Include(c => c.Player)
+    // Best score per player for the day, then the top n of those.
+    var best = db.ChallengeScores
         .Where(c => c.Day == day && c.Player != null && !c.Player.IsBanned && c.Player.Name.ToLower() != "admin")
-        .OrderByDescending(c => c.Score)
-        .Take(n * 10)
+        .GroupBy(c => c.PlayerId)
+        .Select(g => new { PlayerId = g.Key, Score = g.Max(x => x.Score) });
+
+    var top = await best
+        .OrderByDescending(b => b.Score)
+        .Take(n)
+        .Join(db.ChallengeScores.Where(c => c.Day == day), b => new { b.PlayerId, b.Score }, c => new { c.PlayerId, c.Score }, (b, c) => c)
+        .Include(c => c.Player)
         .ToListAsync();
 
-    var seenPlayers = new HashSet<int>();
-    var rows = new List<ChallengeRow>();
-    foreach (var c in candidates)
-    {
-        if (!seenPlayers.Add(c.PlayerId)) continue;
-        rows.Add(new ChallengeRow(rows.Count + 1, c.PlayerId, c.Player!.Name, c.Score));
-        if (rows.Count >= n) break;
-    }
+    var rows = top
+        .GroupBy(c => c.PlayerId)
+        .Select(g => g.OrderBy(c => c.CreatedAt).First())
+        .OrderByDescending(c => c.Score)
+        .Select((c, i) => new ChallengeRow(i + 1, c.PlayerId, c.Player!.Name, c.Score))
+        .ToList();
     return Results.Ok(rows);
 })
 .WithName("GetChallengeTop")
@@ -551,26 +563,35 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", time = DateTime.
 
 app.Run();
 
+// One score per player every 10 seconds, so a script can't flood the table.
+static async Task<bool> TooSoonForScore(GateWallDbContext db, int playerId)
+{
+    var last = await db.Scores.Where(s => s.PlayerId == playerId).MaxAsync(s => (DateTime?)s.CreatedAt);
+    return last is not null && DateTime.UtcNow - last.Value < TimeSpan.FromSeconds(10);
+}
+
 // ---- DTOs -----------------------------------------------------------
 record RegisterRequest(string DeviceId, string? Name, string? Email);
 record PlayerDto(int Id, string Name, string? Email, string RecoveryCode, int Coins, int PowerLevel, int SpeedLevel, int FireRateLevel, int CurrentStage, string Stickers, bool AdsRemoved);
 record PlayerProfileDto(PlayerDto Player, int BestScore, bool IsBanned);
 record PublicProfileDto(int Id, string Name, int BestScore, bool IsBanned);
-record SyncRequest(string? Name, string? Email, int? Coins, int? PowerLevel, int? SpeedLevel, int? FireRateLevel, int? CurrentStage, string? Stickers);
+record SyncRequest(string? DeviceId, string? Name, string? Email, int? Coins, int? PowerLevel, int? SpeedLevel, int? FireRateLevel, int? CurrentStage, string? Stickers);
 record RecoverRequest(string RecoveryCode, string DeviceId);
-record ScoreSubmission(int PlayerId, int Score, int StageReached);
+record ScoreSubmission(int PlayerId, string? DeviceId, int Score, int StageReached);
 record LeaderboardRow(int Rank, string Name, int Score, int StageReached, DateTime CreatedAt);
-record ChallengeScoreSubmission(int PlayerId, string Day, int Score);
+record ChallengeScoreSubmission(int PlayerId, string? DeviceId, string Day, int Score);
 record ChallengeRow(int Rank, int PlayerId, string Name, int Score);
 record StoreVerificationRequest(int PlayerId, string Platform, string ProductId, string ReceiptToken, string TransactionId);
 record InviteInfo(string Code, int Friends, int Unpaid, bool Invited);
-record InviteClaimRequest(int PlayerId, string Code);
-record InviteCollectRequest(int PlayerId);
+record InviteClaimRequest(int PlayerId, string? DeviceId, string Code);
+record InviteCollectRequest(int PlayerId, string? DeviceId);
 record InviteGrant(int Coins, string? InviterName);
 
 // Coins granted per store product (game/src/data/shop.js has the same table).
 static class StorePacks
 {
+    public const string BundleId = "com.turtoo.gatewall";
+
     public static readonly Dictionary<string, int> Coins = new()
     {
         ["coins_small"] = 4000,   // $3.99
