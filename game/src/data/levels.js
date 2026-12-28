@@ -70,7 +70,7 @@ export const STAGE_THEMES = [
     levelNames: ['Sunken Steps', 'Coral Ruins', 'Jellyfish Deep', 'Drowned Colonnade', 'Trench Gate',
       'Bioluminous Cavern', 'Kelp Labyrinth', 'The Rift Floor', 'Abyssal Temple', "Leviathan's Rift"],
     // cast — the stage's own species for each role (render/species.js)
-    cast: { goblin: 'crab', slime: 'jelly', slimeSmall: 'urchin', imp: 'lanternfin', skeleton: 'pirate', troll: 'turtle', ogreBoss: 'kraken' },
+    cast: { goblin: 'crab', slime: 'jelly', slimeSmall: 'jelly', imp: 'lanternfin', skeleton: 'pirate', troll: 'turtle', ogreBoss: 'kraken' },
   },
   {
     get name() { return tr('d.stage.glacial_peak'); }, sky: ['#2a4a6a', '#12222f'], decor: 'snow', decorColor: '#eaffff',
@@ -124,7 +124,7 @@ export const STAGE_THEMES = [
   {
     get name() { return tr('d.stage.aetherial_gardens'); }, sky: ['#25204a', '#0b0a1c'], decor: 'voidstars', decorColor: '#b6c8ff',
     monsterTint: { primary: '#8ea8f0', dark: '#1c2048', glow: '#dce6ff' },
-    cast: { goblin: 'starsprite', slime: 'bloom', slimeSmall: 'seedling', imp: 'comet', skeleton: 'astral', troll: 'moongolem', ogreBoss: 'seraph' },
+    cast: { goblin: 'starsprite', slime: 'bloom', slimeSmall: 'bloom', imp: 'comet', skeleton: 'astral', troll: 'moongolem', ogreBoss: 'seraph' },
     groundPalette: { hills: ['#38356a', '#28264e', '#1a1836'], bands: ['#141230', '#241f48', '#3f3a70', '#b6c8ff'], tree: '#141230' },
     levelNames: ['Floating Steps', 'Aether Pools', 'Sky Garden Path', 'Levitation Court', 'Cloudglass Terrace',
       'Whispering Arches', 'Astral Fountain', 'Ether Bridge', 'Garden of Stars', 'Aetherial Sanctum'],

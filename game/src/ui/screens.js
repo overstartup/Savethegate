@@ -159,76 +159,17 @@ for (const name of ENEMY_SPRITE_NAMES) {
   img.onload = () => { ENEMY_SPRITES[name] = img; };
 }
 
-// Stage 1 'Sea War' Ocean Horde enemy sprites (Snapper, Jelly, Urchin, Lanternfin, Pirate, Turtle, Kraken)
-// Baked movement frames (tools/make_enemy_frames.py): 8 looping frames per enemy.
+// Painted enemies: bitmap frames in play order (see data/anim_spec.js).
 export const ANIM_FRAMES = {};
-// Stage 1's sea cast is drawn by the procedural rigs in render/species.js. The
-// baked AI frames read as muddy dark blobs at gameplay size, so these skins get
-// no bitmap frames at all and always go through their rig.
-export const PROCEDURAL_ANIM = new Set(['crab', 'jelly', 'urchin', 'lanternfin', 'pirate', 'turtle', 'kraken']);
-for (const name of ['goblin', 'troll', 'skeleton', 'slime', 'ogreBoss', 'imp', 'crab', 'urchin', 'pirate', 'jelly', 'kraken', 'turtle', 'lanternfin', 'frostling', 'snowblob', 'icebat', 'wraith', 'yeti', 'frostgiant', 'scarab', 'dustdevil', 'vulture', 'mummy', 'scorpion', 'sphinx', 'shardfox', 'mushling', 'moth', 'treant', 'crystalgolem', 'eldertreant', 'kobold', 'magma', 'firebat', 'emberknight', 'drake', 'dragon', 'finch', 'chick', 'toucan', 'owl', 'griffin', 'phoenix', 'gloomling', 'wisp', 'raven', 'witch', 'bramble', 'shadowstag', 'starsprite', 'bloom', 'seedling', 'comet', 'astral', 'moongolem', 'seraph', 'cogbot', 'gearball', 'drone', 'steamsoldier', 'juggernaut', 'chronos', 'shroomkin', 'sporeling', 'glowmoth', 'tiki', 'shroomgiant', 'serpent', 'ram', 'boulder', 'pebble', 'eagle', 'guard', 'ogre', 'mountainking', 'boar', 'puff', 'spore', 'dragonfly', 'bonecrawler', 'mossbear', 'bonedragon']) {
-  const spec = ANIM_SPEC && ANIM_SPEC[name];
-  if (PROCEDURAL_ANIM.has(name)) {
-    // procedural rig only - never load a frame set for these
-    ANIM_FRAMES[name] = [];
-  } else if (spec && spec.frames && spec.frames.length) {
-    ANIM_FRAMES[name] = spec.frames.map((i) => {
-      const img = new Image();
-      img.src = `assets/sprites/anim/${name}_${i}.webp`;
-      return img;
-    });
-  } else {
-    const frameCount = (new Set(['yeti', 'snowblob', 'frostling', 'wraith', 'frostgiant', 'icebat'])).has(name) ? 16 : 8;
-    const frameIndices = Array.from({ length: frameCount }, (_, idx) => idx);
-    ANIM_FRAMES[name] = frameIndices.map((i) => {
-      const img = new Image();
-      img.src = `assets/sprites/anim/${name}_${i}.webp`;
-      return img;
-    });
-  }
-}
-
-export const SEA_SPRITE_NAMES = ['crab', 'jelly', 'lanternfin', 'pirate', 'turtle', 'kraken'];
-export const SEA_SPRITES = {};
-export const ICE_SPRITE_NAMES = ['frostling', 'snowblob', 'icebat', 'wraith', 'yeti', 'frostgiant'];
-export const ICE_SPRITES = {};
-export const ALL_STAGE_SPRITES = {};
-
-export const STAGE_SPRITE_DIRS = {
-  sea: ['crab', 'jelly', 'lanternfin', 'pirate', 'turtle', 'kraken'],
-  ice: ['frostling', 'snowblob', 'icebat', 'wraith', 'yeti', 'frostgiant'],
-  desert: ['scarab', 'dustdevil', 'vulture', 'mummy', 'scorpion', 'sphinx'],
-  crystal: ['shardfox', 'mushling', 'moth', 'treant', 'crystalgolem', 'eldertreant'],
-  fire: ['kobold', 'magma', 'firebat', 'emberknight', 'drake', 'dragon'],
-  aviary: ['finch', 'chick', 'toucan', 'owl', 'griffin', 'phoenix'],
-  gloom: ['gloomling', 'wisp', 'raven', 'witch', 'bramble', 'shadowstag'],
-  astral: ['starsprite', 'bloom', 'seedling', 'comet', 'astral', 'moongolem', 'seraph'],
-  clockwork: ['cogbot', 'gearball', 'drone', 'steamsoldier', 'juggernaut', 'chronos'],
-  jungle: ['shroomkin', 'sporeling', 'glowmoth', 'tiki', 'shroomgiant', 'serpent'],
-  mountain: ['ram', 'boulder', 'pebble', 'eagle', 'guard', 'ogre', 'mountainking'],
-  deepwood: ['boar', 'puff', 'spore', 'dragonfly', 'bonecrawler', 'mossbear', 'bonedragon'],
-  enemies: ['goblin', 'slime', 'imp', 'skeleton', 'troll', 'ogreBoss'],
-};
-
-for (const [folder, names] of Object.entries(STAGE_SPRITE_DIRS)) {
-  for (const name of names) {
-    const img = new Image();
-    ALL_STAGE_SPRITES[name] = img;
-    if (folder === 'sea') SEA_SPRITES[name] = img;
-    if (folder === 'ice') ICE_SPRITES[name] = img;
-    if (folder === 'enemies') ENEMY_SPRITES[name] = img;
-    if (typeof SPECIES !== 'undefined' && SPECIES[name]) SPECIES[name].sprite = img;
-    img.src = `assets/sprites/${folder}/${name}.webp`;
-    img.onload = () => {
-      ALL_STAGE_SPRITES[name] = img;
-      if (folder === 'sea') SEA_SPRITES[name] = img;
-      if (folder === 'ice') ICE_SPRITES[name] = img;
-      if (folder === 'enemies') ENEMY_SPRITES[name] = img;
-      if (typeof SPECIES !== 'undefined' && SPECIES[name]) {
-        SPECIES[name].sprite = img;
-      }
-    };
-  }
+for (const [name, spec] of Object.entries(ANIM_SPEC)) {
+  const byIndex = {};
+  ANIM_FRAMES[name] = spec.frames.map((i) => {
+    if (!byIndex[i]) {
+      byIndex[i] = new Image();
+      byIndex[i].src = `assets/sprites/anim/${name}_${i}.webp`;
+    }
+    return byIndex[i];
+  });
 }
 function star(ctx, x, y, r, fill = '#ffd23d', rot = 0) {
   ctx.save();

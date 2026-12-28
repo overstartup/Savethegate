@@ -25,7 +25,7 @@ import { audio } from './systems/audio.js';
 import { renderHUD, buttonAt, BUTTONS } from './ui/hud.js';
 import { renderMenu, renderLevelClear, LC_TIMES, renderVictory, renderGameOver, GAMEOVER_BUTTONS, renderRewards, REWARDS_BUTTONS, navHit, setNavBadges, drawBottomNav, renderShop, SHOP_BUTTONS, MENU_BUTTONS, END_MENU_BUTTON, renderUpgrades, UPGRADE_BUTTONS, unitDialog, unitDialogRows, renderLeaderboard, LEADERBOARD_BUTTONS, renderSettings, SETTINGS_BUTTONS, PRIVACY_URL, homeLayout, homePlayRect, CONTINUE_CLOSE_BUTTON, CONTINUE_CARD_RECT, CONTINUE_PLAY_BUTTON, envIcon, renderPause, PAUSE_BUTTONS, renderPlacementBanner, PLACEMENT_CONTINUE_BUTTON, BG_IMAGES, KENNEY_SEA, KENNEY_PIRATE, KENNEY_CASTLE, DESERT_PLANTS, ICE_GLACIAL, BAT_FRAMES, BAT_FRAME_COUNT, ENEMY_SPRITES, ANIM_FRAMES, STAGE_PICK_BUTTONS, PAUSE_STAGE_BUTTONS } from './ui/screens.js';
 import { drawGun } from './render/gun.js';
-import { ANIM_SPEC } from './data/anim_spec.js';
+import { ANIM_SPEC, moveStyle } from './data/anim_spec.js';
 import { drawUnitArt, drawStoneWall, unitRanks } from './render/units.js';
 import { Announcer } from './ui/announce.js';
 import { st3Bind, st3Begin, st3Track, st3Award, st3CardTick, st3MenuTap, st3EatRelease } from './ui/levelStars.js';
@@ -39,7 +39,7 @@ import { loginStatus, claimLogin, giftStatus, claimGift, videoStatus, noteVideoW
 import { backend } from './systems/backend.js';
 import { dcToday, dcStatus, dcRecordResult, dcApplyStart, dcLocked, dcSpeed, dcHeartBack, dcIsLast, dcNextIndex, dcBoard, dcLoadTop, dcSubmit } from './systems/challenge.js';
 import { DC_CARD, DC_CARD_PLAY, DC_PANEL_BUTTONS, DC_RESULT_BUTTONS, dcRenderPanel, dcRenderResult, dcRenderHud } from './ui/challengeUi.js';
-import { drawCreature, drawGlow } from './render/creatures.js';
+import { drawCreature, crHopSquash, forgetEnemyPictures, drawGlow } from './render/creatures.js';
 import { bzOnBoss, bzUpdate, bzVolley, bzOnKill, bzBossName, bzDrawCrown, bzRenderBack, bzRenderFront } from './systems/bosses.js';
 import { renderAtmosphereBack, renderAtmosphereFront } from './render/atmosphere.js';
 import { applySeparation } from './systems/flocks.js';
@@ -849,6 +849,7 @@ function drawBombs(st) {
 }
 
 function startLevel(index) {
+  if (index % STAGE_SIZE === 0) forgetEnemyPictures();
   const def = LEVELS[index];
   state.levelStartScore = state.score; // the level-clear card counts up from here
   state.levelIndex = index;
@@ -2392,25 +2393,20 @@ function drawMonster(m) {
     ? BAT_FRAMES[Math.floor(m.anim * 1.2 + m.seed) % BAT_FRAME_COUNT]
     : null;
   const enemyImg = m.boss ? ENEMY_SPRITES.ogreBoss : (ENEMY_SPRITES[m.type] || (m.type === 'slimeSmall' ? ENEMY_SPRITES.slime : null));
-  // baked movement frames: pick by creature walk cycle (m.anim) for true cadence
-  const animKey = m.boss ? (m.skin || 'ogreBoss') : (m.skin || (m.type === 'slimeSmall' ? 'slime' : m.type));
-  const animSet = ANIM_FRAMES[animKey];
-  let animImg = null;
-  let animFit = null;
-  if (animSet && animSet.length > 0) {
-    const spec = ANIM_SPEC && ANIM_SPEC[animKey];
-    const fps = (spec && spec.fps) ? spec.fps : 6;
-    const levelTime = (state && typeof state.levelTime === 'number') ? state.levelTime : (performance.now() / 1000);
-    const seedOffset = Math.floor((m.seed || 0) % animSet.length);
-    const frameIndex = (Math.floor(levelTime * fps) + seedOffset) % animSet.length;
-    const candidate = animSet[frameIndex];
-    if (candidate && candidate.complete && candidate.naturalWidth) {
-      animImg = candidate;
-      if (spec && spec.fit && spec.fit[frameIndex]) animFit = spec.fit[frameIndex];
-    }
+  // painted enemies play baked frames; every other species is drawn by its rig
+  const spec = ANIM_SPEC[m.skin];
+  let frame = null;
+  if (spec) {
+    const set = ANIM_FRAMES[m.skin];
+    const now = state ? state.levelTime : performance.now() / 1000;
+    const move = moveStyle(m);
+    let at = now * spec.fps + (m.seed || 0);
+    if (move === 'walk' && !m.boss && m.step !== undefined) at = m.step * set.length; // steps follow the ground
+    // slime art: 0 stands tall, 2 lies flat
+    if (move === 'hop' && m.step !== undefined) at = crHopSquash(m) * 2.4;
+    frame = set[Math.floor(at) % set.length];
   }
-  m.frameImg = animImg;
-  m.animFit = animFit;
+  m.frameImg = frame && frame.complete && frame.naturalWidth ? frame : null;
   drawCreature(ctx, m, tint, state ? state.levelTime : performance.now() / 1000, look, batImg, enemyImg);
   if (m.bzMini) bzDrawCrown(ctx, m, state ? state.levelTime : 0);
   // Blood-line: every enemy that takes more than one hit shows it, always
@@ -2420,7 +2416,7 @@ function drawMonster(m) {
   // slim bar so the row doesn't overflow the sprite.
   if (m.maxHp > 1 && !m.boss) {
     const gh = m.spriteH || m.r * 2.2;
-    const py = m.y - gh / 2 - 8;
+    const py = m.y - gh / 2 - 8 - (m.gait ? m.gait.lift : 0);
     const w = Math.max(28, m.r * 1.5);
     const h = 5;
     const x = m.x - w / 2;

@@ -33,3 +33,5 @@ store-assets/release/
 !/app_icon.png
 /tools/*.png
 /tools/*.gif
+enemy_gallery/
+game/test-all-stages.html

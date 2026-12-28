@@ -1001,11 +1001,20 @@ function sxcSeraph(ctx, m, pal, t, look) {
 // Cogbot — clockwork stalker: a scuttling brass spider-automaton with an
 // iron faceplate, one burning red lens, scissoring mandibles and four
 // needle legs; its crank spins up before it lunges.
+// Where a walking foot is. along: 1 = far in front, -1 = far behind; up: 0..1 off the
+// ground. On the ground it moves back at one speed, so it stays put while the body goes on.
+function rigFoot(m, phase) {
+  const p = ((m.step || 0) + phase) % 1, stand = 0.4;
+  if (p < 1 - stand) {
+    const a = Math.PI * p / (1 - stand);
+    return { along: -Math.cos(a), up: Math.sin(a) };
+  }
+  return { along: 1 - 2 * (p - 1 + stand) / stand, up: 0 };
+}
+
 function sxcCogbot(ctx, m, pal, t, look) {
   const r = m.r, A = ctx.globalAlpha, f = sxcF(m);
   const ph = m.action && m.action.phase, wind = ph === 'windup';
-  const run = m.anim * (ph === 'burst' ? 4 : 2.6);
-  ctx.translate(0, -Math.abs(Math.sin(run)) * r * 0.06);
   const brass = sxcMat(SXC_BRASS, f), iron = sxcMat(SXC_IRON, f);
   const legC = sxcC('#2a2a30', f), legL = sxcC('#8a8e98', f), red = wind ? '#ff2a1a' : '#ff5a2a';
   // crank on the back
@@ -1018,10 +1027,10 @@ function sxcCogbot(ctx, m, pal, t, look) {
   ctx.lineJoin = 'round';
   for (const k of [0, 1]) {
     for (const side of [-1, 1]) {
-      const ph2 = run + k * Math.PI + (side > 0 ? Math.PI / 2 : 0), lift = Math.max(0, Math.sin(ph2)) * r * 0.16;
+      const foot = rigFoot(m, (k === (side > 0 ? 1 : 0)) ? 0 : 0.5), lift = foot.up * r * 0.2; // opposite corners step together
       const sx = side * r * 0.36, sy = -r * 0.22 + k * r * 0.3;
-      const kx = side * r * (0.92 - k * 0.06), ky = -r * (0.62 - k * 0.32) - lift;
-      const fx = side * r * (0.8 + k * 0.04) + Math.cos(ph2) * side * r * 0.06, fy = r * (0.5 + k * 0.32) - lift * 0.6;
+      const kx = side * r * (0.92 - k * 0.06), ky = -r * (0.62 - k * 0.32) - lift + foot.along * r * 0.08;
+      const fx = side * r * (0.8 + k * 0.04), fy = r * (0.48 + k * 0.28 + foot.along * 0.24) - lift;
       sxcTaper(ctx, sx, sy, kx, ky, r * 0.13, r * 0.09); sxcFill(ctx, k ? iron.primary : iron.shade, '#0a0b0e', Math.max(1, r * 0.04));
       sxcTaper(ctx, kx, ky, fx, fy, r * 0.09, r * 0.015); sxcFill(ctx, k ? iron.primary : iron.shade, '#0a0b0e', Math.max(1, r * 0.04));
       ctx.strokeStyle = legL; ctx.lineWidth = Math.max(0.8, r * 0.025);
@@ -1149,7 +1158,6 @@ function sxcDrone(ctx, m, pal, t, look) {
 // back and a long brass-banded rifle it shoulders to fire.
 function sxcSteamSoldier(ctx, m, pal, t) {
   const r = m.r, A = ctx.globalAlpha, f = sxcF(m);
-  const step = Math.sin(m.anim * 1.8);
   const iron = sxcMat(SXC_IRON, f), brass = sxcMat(SXC_BRASS, f), copper = sxcMat(SXC_COPPER, f);
   const aim = Math.max(m.windup, m.fireFlash > 0 ? 1 : 0);
   // boiler tank + chimney behind
@@ -1157,13 +1165,18 @@ function sxcSteamSoldier(ctx, m, pal, t) {
   ctx.fillStyle = iron.shade; ctx.fillRect(-r * 0.44, -r * 0.9, r * 0.12, r * 0.3);
   ctx.fillStyle = iron.dark; ctx.fillRect(-r * 0.47, -r * 0.92, r * 0.18, r * 0.05);
   sxcSteam(ctx, -r * 0.38, -r * 0.95, r, t, m.seed, 0.8);
-  // armoured legs
-  for (const side of [-1, 1]) {
-    const sw = side * step * r * 0.06, lift = Math.max(0, side * step) * r * 0.08;
-    crShade(ctx, () => sxcTaper(ctx, side * r * 0.18, r * 0.32, side * r * 0.22 + sw, r * 0.86 - lift, r * 0.12, r * 0.1), iron, r * 0.35);
-    crShade(ctx, () => { ctx.beginPath(); ctx.moveTo(side * r * 0.08 + sw * 0.5, r * 0.52 - lift * 0.5); ctx.lineTo(side * r * 0.34 + sw * 0.5, r * 0.52 - lift * 0.5); ctx.lineTo(side * r * 0.21 + sw * 0.5, r * 0.68 - lift * 0.5); ctx.closePath(); }, brass, r * 0.15);
-    ctx.fillStyle = iron.dark; ctx.fillRect(side * r * 0.22 + sw - r * 0.13, r * 0.84 - lift, r * 0.26, r * 0.08);
+  // armoured legs: hip, knee, foot; the one behind is drawn first
+  const legs = [-1, 1].map((side) => ({ side, ...rigFoot(m, side > 0 ? 0.5 : 0) })).sort((a, b) => a.along - b.along);
+  for (const { side, along, up } of legs) {
+    const fx = side * r * 0.2, fy = r * (0.8 + along * 0.25) - up * r * 0.12;
+    const kx = side * r * (0.22 + up * 0.08), ky = r * (0.57 + along * 0.06) - up * r * 0.1;
+    crShade(ctx, () => sxcTaper(ctx, kx, ky, fx, fy, r * 0.12, r * 0.1), iron, r * 0.35);
+    crShade(ctx, () => sxcTaper(ctx, side * r * 0.17, r * 0.32, kx, ky, r * 0.13, r * 0.12), iron, r * 0.35);
+    crShade(ctx, () => { ctx.beginPath(); ctx.moveTo(kx - r * 0.13, ky - r * 0.08); ctx.lineTo(kx + r * 0.13, ky - r * 0.08); ctx.lineTo(kx, ky + r * 0.09); ctx.closePath(); }, brass, r * 0.15);
+    ctx.fillStyle = iron.dark; ctx.fillRect(fx - r * 0.13, fy - r * 0.02, r * 0.26, r * (0.08 + Math.max(0, along) * 0.03));
   }
+  // the body rides over the standing leg
+  ctx.translate(Math.sin((m.step || 0) * SXC_TAU) * r * 0.03, -Math.abs(Math.cos((m.step || 0) * SXC_TAU)) * r * 0.05);
   // torso
   crShade(ctx, () => { ctx.beginPath(); ctx.moveTo(-r * 0.38, -r * 0.4); ctx.lineTo(r * 0.38, -r * 0.4); ctx.lineTo(r * 0.32, r * 0.18); ctx.lineTo(r * 0.2, r * 0.38); ctx.lineTo(-r * 0.2, r * 0.38); ctx.lineTo(-r * 0.32, r * 0.18); ctx.closePath(); }, iron, r * 0.7);
   ctx.strokeStyle = brass.primary; ctx.lineWidth = Math.max(1.2, r * 0.04);
@@ -1218,8 +1231,7 @@ function sxcSteamSoldier(ctx, m, pal, t) {
 function sxcJuggernaut(ctx, m, pal, t, look) {
   const r = m.r, A = ctx.globalAlpha, f = sxcF(m);
   const ph = m.action && m.action.phase;
-  const step = Math.sin(m.anim * 1.2);
-  ctx.translate(0, Math.abs(step) * r * 0.05);
+  const step = Math.sin((m.step || 0) * SXC_TAU);
   const iron = sxcMat(SXC_IRON, f), brass = sxcMat(SXC_BRASS, f), copper = sxcMat(SXC_COPPER, f);
   const raise = ph === 'windup' ? Math.min(1, m.action.t / 0.45) : ph === 'burst' ? -0.3 : m.windup;
   const heat = 0.6 + 0.4 * Math.sin(t * 5) + (ph === 'windup' ? 0.5 : 0);
@@ -1232,7 +1244,7 @@ function sxcJuggernaut(ctx, m, pal, t, look) {
   }
   // stumpy legs
   for (const side of [-1, 1]) {
-    const lift = side * step > 0 ? step * r * 0.12 : 0;
+    const foot = rigFoot(m, side > 0 ? 0.5 : 0), lift = r * (0.02 - foot.along * 0.17 + foot.up * 0.1);
     crShade(ctx, () => { ctx.beginPath(); ctx.moveTo(side * r * 0.14, r * 0.42); ctx.lineTo(side * r * 0.5, r * 0.42); ctx.lineTo(side * r * 0.56, r * 0.9 - lift); ctx.lineTo(side * r * 0.1, r * 0.9 - lift); ctx.closePath(); }, iron, r * 0.35);
     crShade(ctx, () => { ctx.beginPath(); ctx.moveTo(side * r * 0.1, r * 0.56 - lift * 0.5); ctx.lineTo(side * r * 0.54, r * 0.56 - lift * 0.5); ctx.lineTo(side * r * 0.32, r * 0.76 - lift * 0.5); ctx.closePath(); }, brass, r * 0.2);
   }

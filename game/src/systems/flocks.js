@@ -55,10 +55,10 @@ export class Flock {
     this.margin = margin;
     const snake = this.formation === 'snake';
     this.amp = snake ? flRand(60, 110) : flRand(18, 46);
-    this.freq = snake ? flRand(1.2, 1.8) : flRand(0.5, 1.1);
+    this.freq = snake ? flRand(0.7, 1.0) : flRand(0.4, 0.8);
     this.phase = flRand(0, Math.PI * 2);
     this.drift = (Math.random() < 0.5 ? -1 : 1) * flRand(8, 26);
-    this.spin = (Math.random() < 0.5 ? -1 : 1) * flRand(0.8, 1.3); // circle rotation
+    this.spin = (Math.random() < 0.5 ? -1 : 1) * flRand(0.2, 0.35); // circle rotation: slow, so nobody walks backwards
     this.x = this.cx + Math.sin(this.phase) * this.amp;
     this.y = -40 - this.depth(n);
     this.vx = 0;
@@ -178,7 +178,7 @@ export class Flock {
       return { x: this.x + Math.cos(a) * R, y: this.y + Math.sin(a) * R * 0.8 };
     }
     let { dx, dy } = slot;
-    if (this.formation === 'wave') dy += Math.sin(this.t * 3.2 - slot.i * 0.9) * this.spacing * 0.45;
+    if (this.formation === 'wave') dy += Math.sin(this.t * 1.4 - slot.i * 0.9) * this.spacing * 0.45;
     // tilt the formation gently into the turn — reads like banking birds
     const rot = -this.heading * 0.6;
     const c = Math.cos(rot), s = Math.sin(rot);

@@ -29,6 +29,7 @@ export function createInput(canvas, designWidth, designHeight) {
     }
   });
   window.addEventListener('pointerup', (e) => {
+    if (pointerX === null) return; // the press began on a button above the canvas
     // Prefer the release event's own coordinates (works even for a quick
     // tap-and-release with no move events in between); fall back to the
     // last known drag position if the event has no usable client coords.

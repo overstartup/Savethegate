@@ -1,0 +1,2 @@
+The skeletons, movements and base shapes come from free models by Quaternius (poly.pizza): Ultimate Monsters, Pirate Kit, Crab Enemy.
+License: CC0 1.0 (public domain), no credit needed. Rebuilt and dressed by tools/beasts.py.

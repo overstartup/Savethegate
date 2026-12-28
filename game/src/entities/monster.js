@@ -7,14 +7,15 @@
 // data/monsters.js) fire back periodically.
 import { CONFIG } from '../config.js';
 import { MONSTERS } from '../data/monsters.js';
+import { ANIM_SPEC, RIG_STRIDE, moveStyle } from '../data/anim_spec.js';
 
 // Signature moves: windup (s) → burst (s) with go/during/end hooks.
 const ACTIONS = {
   goblin: { kind: 'dash', windup: 0.32, burst: 0.28, cd: [3, 6],
-    go: (m, a) => { m.pvx = a.dir * 280; m.pvy = m.speed * 1.5; m.squish = 0.6; } },
+    go: (m, a) => { m.pvx = a.dir * 190; m.pvy = m.speed * 1.5; m.squish = 0.6; } },
   imp: { kind: 'swoop', windup: 0.25, burst: 0.75, cd: [2.5, 5],
     go: (m, a) => { m.pvy = -40; },
-    during: (m, a) => { m.pvx = a.dir * 320 * Math.sin((a.t / 0.75) * Math.PI); } },
+    during: (m, a) => { m.pvx = a.dir * 220 * Math.sin((a.t / 0.75) * Math.PI); } },
   slime: { kind: 'leap', windup: 0.3, burst: 0.55, cd: [2.5, 4.5],
     go: (m, a) => { m.pvx = a.dir * 120; m.pvy = m.speed * 0.6; m.squish = 0.8; },
     during: (m, a) => { m.z = Math.sin((a.t / 0.55) * Math.PI) * m.r * 2.2; },
@@ -24,7 +25,7 @@ const ACTIONS = {
     during: (m, a) => { m.z = Math.sin((a.t / 0.4) * Math.PI) * m.r * 2; },
     end: (m) => { m.z = 0; m.squish = 1; m.events.push('land'); } },
   skeleton: { kind: 'sidestep', windup: 0.18, burst: 0.22, cd: [3.5, 6.5],
-    go: (m, a) => { m.pvx = a.dir * 230; } },
+    go: (m, a) => { m.pvx = a.dir * 140; } },
   troll: { kind: 'slam', windup: 0.55, burst: 0.12, cd: [4, 7],
     go: (m) => { m.pvy = m.speed * 0.5; },
     end: (m) => { m.squish = 1; m.events.push('slam'); } },
@@ -72,11 +73,12 @@ export class Monster {
     this.pvx = 0;
     this.pvy = this.speed;
     this.flock = null;
+    // ground enemies turn slower than flyers: nothing with feet zigzags
+    const nimble = d.flying ? 1 : 0.55;
     this.wander = {
-      a1: 34 * mv.amp, f1: 0.9 * mv.freq, p1: Math.random() * 6.28,
-      a2: 14 * mv.amp, f2: 2.3 * mv.freq, p2: Math.random() * 6.28,
+      a1: 34 * mv.amp, f1: 0.9 * mv.freq * nimble, p1: Math.random() * 6.28,
+      a2: 14 * mv.amp, f2: 2.3 * mv.freq * nimble, p2: Math.random() * 6.28,
     };
-    this.hopping = type === 'slime' || type === 'slimeSmall';
     this.age = 0;
 
     // --- Action moves (see ACTIONS below): a small state machine
@@ -95,6 +97,11 @@ export class Monster {
     // knock: spring-back offset after a hit. spawnT: pop-in timer.
     this.anim = Math.random() * 10;
     this.seed = Math.random() * 100;
+    // step: walk cycles (or hops) done so far; stepRate: cycles per second now;
+    // turn: eased facing, 1 = right, -1 = left
+    this.step = Math.random();
+    this.stepRate = 1;
+    this.turn = this.face = 1;
     this.vx = 0;
     this.knock = 0;
     this.squish = 0;
@@ -136,6 +143,19 @@ export class Monster {
     this.vx += (ivx - this.vx) * Math.min(1, dt * 8);
     const travelled = Math.hypot(this.x - prevX, this.y - prevY);
     this.anim += travelled * 0.09 + dt * 2;
+    // One cycle covers a fixed distance, so feet do not skate. The limits keep a
+    // slow enemy from freezing and a dash from turning into a blur.
+    const pace = Math.hypot(this.vx, this.pvy);
+    const art = ANIM_SPEC[this.skin] || {};
+    const cycle = art.stride ? art.stride * (this.drawnH || this.r * 2.3) : (RIG_STRIDE[this.skin] || 0) * this.r;
+    const want = moveStyle(this) === 'hop'
+      ? (this.type === 'slimeSmall' ? 1.7 : 1.25)
+      : cycle ? Math.max(0.4, Math.min(3.2, pace / cycle))
+        : Math.max(0.65, Math.min(2.6, pace / (this.r * 2.4)));
+    this.stepRate += (want - this.stepRate) * Math.min(1, dt * 5);
+    this.step += this.stepRate * dt;
+    if (Math.abs(this.vx) > 12) this.face = Math.sign(this.vx);
+    this.turn += (this.face - this.turn) * Math.min(1, dt * 9);
   }
 
   // Per-species signature moves. Only fired in the safe middle of the lane
@@ -210,19 +230,25 @@ export class Monster {
       // Critically-damped spring toward the formation slot, damped relative
       // to the leader's own velocity → the group glides as one body.
       const tgt = this.flock.target(this);
-      const k = 14, c = 2 * Math.sqrt(k);
+      // loose, with a slow stroll of its own, so a group is a crowd and not a block
+      const k = 6, c = 2 * Math.sqrt(k);
+      const roam = this.r * 0.45;
+      tgt.x += Math.sin(this.age * 0.9 + this.wander.p1) * roam;
+      tgt.y += Math.sin(this.age * 0.7 + this.wander.p2) * roam;
       ax = k * (tgt.x - this.x) - c * (this.pvx - this.flock.vx);
       ay = k * (tgt.y - this.y) - c * (this.pvy - this.flock.vy);
     } else {
       // Lone wanderer: steer toward a smoothly varying desired velocity.
       const w = this.wander, t = this.age;
       let dvx = Math.cos(t * w.f1 + w.p1) * w.a1 + Math.cos(t * w.f2 + w.p2) * w.a2;
+      // seen from the front it walks at the viewer: drifting sideways looks like ice
+      const art = ANIM_SPEC[this.skin] || {};
+      if (RIG_STRIDE[this.skin] || (art.stride && !art.side)) dvx *= 0.45;
       // soft walls — turn back well before the edge instead of clamping
       const edge = 40 + this.r;
       if (this.x < edge) dvx += (edge - this.x) * 4;
       if (this.x > W - edge) dvx -= (this.x - (W - edge)) * 4;
       let dvy = this.speed;
-      if (this.hopping) dvy *= 0.35 + 1.3 * Math.abs(Math.sin(this.anim * 0.35 * Math.PI)); // hop rhythm
       ax = (dvx - this.pvx) * 3;
       ay = (dvy - this.pvy) * 3;
     }
@@ -262,18 +288,6 @@ export class Monster {
 
   hitTest(sx, sy, sr = 0) {
     if (this.boss) {
-      if (this.skin === 'kraken') {
-        // Only the central crowned head/mantle/torso counts as a hit, not the outer tentacles/legs
-        const mult = 1.85;
-        const h = this.r * mult;
-        const w = h * 1.46;
-        const bodyY = this.y - h * 0.15;
-        const rx = w * 0.17 + sr;
-        const ry = h * 0.28 + sr;
-        const dx = (sx - this.x) / rx;
-        const dy = (sy - bodyY) / ry;
-        return dx * dx + dy * dy <= 1.0;
-      }
       // General boss body: tighter central core so limb sweeps don't catch bullets prematurely
       const bodyY = this.y - this.r * 0.12;
       const rx = this.r * 0.65 + sr;

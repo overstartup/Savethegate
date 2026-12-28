@@ -11,6 +11,7 @@
 
 import { SPECIES } from './species.js';
 import { CONFIG } from '../config.js';
+import { ANIM_SPEC, RIG_STRIDE, moveStyle } from '../data/anim_spec.js';
 
 const crClamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
@@ -32,6 +33,14 @@ export function crMix(a, b, f) {
   v = `rgb(${Math.round(A[0] + (B[0] - A[0]) * f)},${Math.round(A[1] + (B[1] - A[1]) * f)},${Math.round(A[2] + (B[2] - A[2]) * f)})`;
   crMixCache.set(key, v);
   return v;
+}
+
+// Most rig body colours are authored very dark and vanish on the night-time
+// stages: scale them up to a readable brightness, keeping the hue.
+function crLift(color) {
+  const c = crHexToRgb(color);
+  const k = Math.min(2.2, Math.max(1, 155 / Math.max(...c)));
+  return `rgb(${c.map((v) => Math.min(255, Math.round(v * k))).join(',')})`;
 }
 
 function crEaseOutBack(x) {
@@ -93,27 +102,39 @@ export function tintedImage(img, tint) {
   return c;
 }
 
-// Flat dark contour of a sprite, cached per image. Every enemy gets the same
-// 1-3px inked edge, so the horde keeps a readable silhouette on busy stage
-// backgrounds (and on top of its own glow / particles). The contour follows
-// the sprite's alpha, so lures and magic auras keep their shape.
-const crContourCache = new WeakMap();
-export function silhouetteImage(img, color = '#0a0614') {
-  if (!img || !img.width) return img;
-  let c = crContourCache.get(img);
+// Sprite with an even dark ink line baked around it, cached per image and tint.
+// The canvas is INK_PAD (share of the height) bigger on every side.
+// NOTE: no getImageData here - play.html runs from file://, where reading
+// pixels from a drawn image throws.
+const INK_PAD = 0.024;
+let crInkCache = new WeakMap();
+// Each stage has its own enemies: drop the last stage's pictures, or a phone
+// would hold all of them (about 0.4 MB each).
+export function forgetEnemyPictures() { crInkCache = new WeakMap(); }
+// `tall`: the height it is shown at, in canvas pixels. It is kept at that size: at
+// full size the pictures of one stage took hundreds of MB of graphics memory.
+function inkedImage(img, tall) {
+  let c = crInkCache.get(img);
   if (c) return c;
+  const ih = img.naturalHeight || img.height;
+  const k = Math.min(1, (tall * 1.3) / ih); // 1.3: elites and pop-ins are drawn bigger
+  const w = (img.naturalWidth || img.width) * k, h = ih * k;
+  const e = h * INK_PAD;
   c = document.createElement('canvas');
-  c.width = img.naturalWidth || img.width;
-  c.height = img.naturalHeight || img.height;
+  c.width = Math.ceil(w + e * 2);
+  c.height = Math.ceil(h + e * 2);
   const g = c.getContext('2d');
-  g.drawImage(img, 0, 0, c.width, c.height);
-  // NOTE: no getImageData here - play.html runs from file://, where reading
-  // pixels from a drawn image taints the canvas and throws. A plain
-  // source-in fill keeps the sprite's own alpha and needs no pixel access.
+  g.imageSmoothingQuality = 'high';
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6;
+    g.drawImage(img, e + Math.cos(a) * e, e + Math.sin(a) * e, w, h);
+  }
   g.globalCompositeOperation = 'source-in';
-  g.fillStyle = color;
+  g.fillStyle = '#0a0614';
   g.fillRect(0, 0, c.width, c.height);
-  crContourCache.set(img, c);
+  g.globalCompositeOperation = 'source-over';
+  g.drawImage(img, e, e, w, h);
+  crInkCache.set(img, c);
   return c;
 }
 
@@ -209,8 +230,8 @@ export function crShade(ctx, pathFn, pal, r, outline = true) {
   ctx.restore();
   if (outline) {
     pathFn();
-    ctx.strokeStyle = crMix(pal.dark, '#000000', 0.45);
-    ctx.lineWidth = Math.max(1.6, r * 0.07);
+    ctx.strokeStyle = crMix(pal.dark, '#000000', 0.2);
+    ctx.lineWidth = Math.max(0.9, r * 0.07);
     ctx.lineJoin = 'round';
     ctx.stroke();
   }
@@ -673,156 +694,221 @@ const CREATURE_DRAW = {
 
 // Draws the creature body (no shadow/aura) at its position — used for the
 // live monster, its afterimages and its knocked-away corpse.
-// Baked-frame sprites drawn facing right; mirrored when moving left so the head leads.
-const FACE_RIGHT = new Set(['goblin', 'lanternfin']);
-const FACE_LEFT = new Set(['turtle']);
+// Rigs are hundreds of vector paths, too slow to redraw per enemy per frame on a
+// weak phone. Each enemy's rig is drawn into its own small canvas ~15 times a
+// second; that canvas is what gets moved, leaned and squashed every frame.
+// Turns the flat rig colours into painted-looking ones: light from the top left,
+// shade at the bottom right, and brush strokes. Only touches drawn pixels.
+let crBrush = null;
+function paintOver(g, r) {
+  if (!crBrush) {
+    crBrush = document.createElement('canvas');
+    crBrush.width = crBrush.height = 128;
+    const b = crBrush.getContext('2d');
+    b.lineCap = 'round';
+    for (let i = 0; i < 420; i++) {
+      const x = Math.random() * 128, y = Math.random() * 128, l = 4 + Math.random() * 12;
+      b.strokeStyle = i % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(10,0,30,0.12)';
+      b.lineWidth = 1 + Math.random() * 3;
+      b.beginPath(); b.moveTo(x, y); b.lineTo(x + l, y + l * 0.55); b.stroke();
+    }
+  }
+  const R = r * RIG_HALF;
+  g.save();
+  g.globalCompositeOperation = 'source-atop';
+  g.drawImage(crBrush, -R, -R, R * 2, R * 2);
+  const light = g.createRadialGradient(-r * 0.6, -r * 0.8, 0, -r * 0.6, -r * 0.8, r * 1.5);
+  light.addColorStop(0, 'rgba(255,240,200,0.2)');
+  light.addColorStop(1, 'rgba(255,248,220,0)');
+  g.fillStyle = light; g.fillRect(-R, -R, R * 2, R * 2);
+  const shade = g.createLinearGradient(-r * 0.2, 0, r * 0.7, r * 1.2);
+  shade.addColorStop(0, 'rgba(12,2,40,0)');
+  shade.addColorStop(1, 'rgba(12,2,40,0.42)');
+  g.fillStyle = shade; g.fillRect(-R, -R, R * 2, R * 2);
+  g.restore();
+}
 
-// Skins that are always drawn by their procedural rig (render/species.js) and
-// must never fall back to a bitmap sprite. Stage 1's sea cast lives here: the
-// baked AI frames read as muddy dark blobs at gameplay size, while the rigs stay
-// crisp, bright and articulated at any scale.
-const PROCEDURAL_SKINS = new Set(['crab', 'jelly', 'urchin', 'lanternfin', 'pirate', 'turtle', 'kraken']);
+const RIG_HALF = 2.7;     // half size of the canvas in r-units (widest rig: 2.3)
+const RIG_STEP = 0.066;   // seconds between redraws
+const rigPool = [];       // canvases, reused once their enemy is gone
+function rigImage(m, sp, pal, t, look, scale) {
+  const px = Math.min(720, Math.ceil(m.r * RIG_HALF * 2 * scale / 16) * 16);
+  const key = `${m.skin}|${px}|${pal.flashAmt}|${m.action ? m.action.phase : ''}`;
+  const now = performance.now();
+  let c = m.rigCanvas;
+  if (!c || c.owner !== m.rigOwner) {
+    c = rigPool.find((p) => now - p.usedAt > 500);
+    if (!c) {
+      const canvas = document.createElement('canvas');
+      c = { canvas, g: canvas.getContext('2d') };
+      rigPool.push(c);
+    }
+    m.rigOwner = c.owner = {};
+    m.rigCanvas = c;
+    c.key = '';
+  }
+  c.usedAt = now;
+  // t runs backwards when a level restarts
+  if (c.key !== key || t < c.t || t >= c.t + RIG_STEP * (CONFIG.quality.level < 2 ? 2 : 1)) {
+    if (c.canvas.width !== px) c.canvas.width = c.canvas.height = px;
+    const g = c.g, k = px / (m.r * RIG_HALF * 2);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, px, px);
+    g.setTransform(k, 0, 0, k, px / 2, px / 2);
+    g.save();
+    sp.draw(g, m, pal, t, look);
+    g.restore();
+    paintOver(g, m.r);
+    // first draw gets a random age so a wave does not redraw in the same frame
+    c.t = c.key ? t : t - Math.random() * RIG_STEP;
+    c.key = key;
+  }
+  return c.canvas;
+}
+
+// --- Gait: how the whole body moves, on top of the drawn frame ---------------
+// step runs from -1 (right leg up) to 1 (left leg up); 0 = no leg movement.
+const CR_STILL = { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, lift: 0, step: 0, tilt: 0 };
+const HOP_GROUND = 0.4; // share of a hop spent on the ground
+// 0..1: how flat a hopping body is pressed right now
+export function crHopSquash(m) {
+  const p = m.step % 1;
+  return p < HOP_GROUND ? Math.sin((p / HOP_GROUND) * Math.PI) : 0;
+}
+function crGait(m, t) {
+  if (m.step === undefined || m.dead) return CR_STILL;
+  const g = { ...CR_STILL }, r = m.r, vx = m.vx || 0, seed = m.seed || 0;
+  const bank = crClamp(vx / 260, -1, 1);
+  const breath = Math.sin(t * 2.2 + seed) * 0.012;
+  switch (m.action && m.action.phase === 'burst' ? 'burst' : moveStyle(m)) {
+    case 'walk': {
+      const art = ANIM_SPEC[m.skin] || {};
+      if (art.rigged || RIG_STRIDE[m.skin]) { // the frames hold the whole walk; more on top would make the feet slide
+        // a side view leans toward where it goes, or it would slide down sideways
+        g.tilt = art.side ? Math.atan2(Math.max(0, m.pvy || 0), Math.abs(vx) + 1) * 0.36 : 0;
+        g.rot = art.side ? 0 : bank * 0.12;
+        g.sy = 1 + breath;
+        break;
+      }
+      const heavy = m.type === 'troll' || m.boss ? 1.4 : 1;
+      const s = Math.sin(m.step * Math.PI * 2), up = Math.abs(s);
+      const plant = (1 - up) ** 3; // the moment both feet are down
+      g.step = s;
+      g.rot = s * 0.05 * heavy + bank * 0.12;  // weight moves over the standing leg
+      g.dx = s * r * 0.06 * heavy;
+      g.dy = -up * r * 0.1 - Math.cos(m.step * Math.PI * 4) * r * 0.05; // rise, and push forward
+      g.sy = 1 - plant * 0.05 * heavy + breath;
+      g.sx = 1 + plant * 0.035 * heavy;
+      break;
+    }
+    case 'hop': {
+      const p = m.step % 1, flat = crHopSquash(m);
+      const air = p < HOP_GROUND ? 0 : (p - HOP_GROUND) / (1 - HOP_GROUND);
+      g.lift = 4 * air * (1 - air) * r * 0.8;
+      const stretch = air > 0 ? Math.abs(Math.cos(air * Math.PI)) * Math.min(1, air * 6, (1 - air) * 6) * 0.13 : 0;
+      g.sy = 1 - flat * 0.14 + stretch;
+      g.sx = 1 + flat * 0.12 - stretch * 0.7;
+      // it only gets ahead while in the air: waits on the ground, then catches up
+      const ahead = crClamp((air - p + HOP_GROUND / 2) / (m.stepRate || 1), -0.3, 0.3);
+      g.dx = (m.pvx || 0) * ahead; g.dy = (m.pvy || 0) * ahead;
+      g.rot = bank * 0.15;
+      break;
+    }
+    case 'fly': {
+      const spec = ANIM_SPEC[m.skin];
+      // rigged frames already rise and fall with the wing beat
+      const beat = spec && spec.rigged ? 0 : t * 1.6 + seed;
+      g.dy = Math.sin(beat * Math.PI * 2) * r * 0.12 + Math.sin(t * 1.5 + seed) * r * 0.22;
+      g.rot = bank * 0.45; // banks into the turn
+      break;
+    }
+    case 'float': {
+      const pulse = Math.sin(t * 2.6 + seed);
+      g.dy = Math.sin(t * 1.4 + seed) * r * 0.2;
+      g.rot = bank * 0.22 + Math.sin(t * 1.1 + seed) * 0.05;
+      g.sx = 1 + pulse * 0.035; g.sy = 1 - pulse * 0.035;
+      break;
+    }
+    case 'burst':
+      g.rot = bank * 0.3;
+      break;
+  }
+  return g;
+}
+
+// Makes a still picture walk: the part below the hip is drawn as two halves and
+// the lifted leg gets shorter. Both halves hang on the hip line, so no gap opens.
+const LEG_TOP = 0.64;
+function crLegs(ctx, img, x, y, w, h, step) {
+  const iw = img.width, ih = img.height, cut = Math.round(ih * LEG_TOP), mid = Math.round(iw / 2);
+  const legH = h * (1 - cut / ih), hip = y + h - legH, k = w / iw;
+  const left = legH * (1 - 0.26 * Math.max(0, step)), right = legH * (1 - 0.26 * Math.max(0, -step));
+  ctx.drawImage(img, 0, cut - 1, mid + 1, ih - cut + 1, x, hip - k, (mid + 1) * k, left + k);
+  ctx.drawImage(img, mid, cut - 1, iw - mid, ih - cut + 1, x + mid * k, hip - k, (iw - mid) * k, right + k);
+  ctx.drawImage(img, 0, 0, iw, cut, x, y, w, h - legH);
+}
+
+// their frames keep room above the head for the raised hammer
+const HAMMER_KINGS = new Set(['frostgiant', 'kraken', 'mountainking']);
 
 function crBody(ctx, m, tint, t, look, batImg, pal, extraRot = 0, extraScale = 1, enemyImg = null) {
   const sp = m.skin && SPECIES[m.skin];
   const r = m.r;
   const ph = m.action && m.action.phase;
+  const px = ctx.getTransform().a; // canvas pixels per game unit
+  const gait = m.gait || CR_STILL;
   ctx.save();
   ctx.translate(m.x, m.y - (m.z || 0));
 
-  // windup: trembling crouch that telegraphs the move
-  if (ph === 'windup') ctx.translate((Math.random() - 0.5) * r * 0.08, 0);
-
-  // Directional mirroring for right-facing sprites
-  if (FACE_RIGHT.has(m.skin || m.type) && m.vx < -6) ctx.scale(-1, 1);
-  if (FACE_LEFT.has(m.skin || m.type) && m.vx > 6) ctx.scale(-1, 1);
-  // Keep front-facing creatures strictly upright - no leaning or tilting sideways!
   if (extraRot) {
     ctx.rotate(extraRot); // Corpse ragdoll spin only when dead
+  } else {
+    // everything turns about the feet, so they stay on the ground
+    ctx.translate(gait.dx, gait.dy - gait.lift + r);
+    ctx.rotate(gait.rot);
+    ctx.scale(gait.sx, gait.sy);
+    ctx.translate(0, -r);
   }
 
   // Growth pop-in and damage squash
   const pop = m.isChild ? crEaseOutBack(Math.min(1, m.spawnT / 0.3)) : m.boss ? 1 : crEaseOutBack(Math.min(1, m.spawnT / 0.45));
-  const sq = m.squish * 0.2 + (ph === 'windup' && m.type !== 'imp' ? 0.12 : 0);
+  // windup: sinks into a crouch before the move
+  const sq = m.squish * 0.2 + (ph === 'windup' ? 0.18 * Math.min(1, m.action.t / 0.2) : 0);
   ctx.scale(pop * (1 + sq) * extraScale, pop * (1 - sq) * extraScale);
 
-  // Select sprite: PRIORITY TO FRAME-BY-FRAME ANIMATION (m.frameImg)
-  // Procedural-only skins (the whole sea cast) skip the bitmap path entirely, so
-  // they can never fall through to a stale frame or the wrong stage's sprite.
-  const noSprite = PROCEDURAL_SKINS.has(m.skin);
-  const masterImg = noSprite ? null
-    : ((typeof ALL_STAGE_SPRITES !== 'undefined' && ALL_STAGE_SPRITES[m.skin || m.type])
-      || (typeof SEA_SPRITES !== 'undefined' && m.skin && SEA_SPRITES[m.skin])
-      || (typeof ICE_SPRITES !== 'undefined' && m.skin && ICE_SPRITES[m.skin])
-      || (sp && sp.sprite)
-      || enemyImg);
-  const spriteImg = noSprite ? null
-    : (m.frameImg || (masterImg && (masterImg.naturalWidth || masterImg.width) ? masterImg : null));
+  // Painted frame if this skin has one, else the species rig, else (no skin)
+  // the plain enemy sprite.
+  const spriteImg = m.frameImg || (sp ? null : enemyImg);
 
   if (spriteImg) {
-    const isSwimmer = m.skin === 'jelly' || m.skin === 'lanternfin' || m.skin === 'kraken' || m.skin === 'turtle' || m.skin === 'serpent' || m.skin === 'urchin';
-    const isFlyer = m.flying || m.type === 'imp' || m.skin === 'lanternfin' || m.skin === 'icebat' || m.skin === 'vulture' || m.skin === 'moth' || m.skin === 'firebat';
-    const cadence = (ph === 'burst' ? 5.2 : 3.4);
-    const step = (m.anim || 0) * cadence;
-
-    // When frame-by-frame animation (m.frameImg) is active, the artwork is ALREADY
-    // beautifully articulated frame-by-frame! We do NOT draw crude vector stick limbs over it.
-    // The procedural overlays below ONLY run as a fallback when no frame images exist (!m.frameImg).
-    if (!m.frameImg) {
-      // 1. Organic movement: step bounce, waddle roll, stride squash & stretch, breathing
-      const bounce = isFlyer ? Math.sin(t * 4 + m.seed) * r * 0.12 : Math.abs(Math.cos(step)) * r * 0.14;
-      const waddle = isFlyer ? Math.sin(t * 3 + m.seed) * 0.08 : Math.sin(step) * 0.11;
-      const breathe = Math.sin(t * 3.5 + m.seed) * 0.04;
-      const strideSq = Math.sin(step * 2) * 0.06;
-
-      ctx.translate(0, -bounce);
-      // ctx.rotate(waddle); // disabled to keep front-facing monsters strictly upright
-      ctx.scale(1 + strideSq + breathe, 1 - strideSq + breathe);
-
-      // Under-appendages fallback
-      if (m.skin === 'pirate' || (!m.skin && m.type === 'skeleton') || m.skin === 'mummy' || m.skin === 'wraith') {
-        ctx.save();
-        for (const side of [-1, 1]) {
-          const legStride = Math.sin(step + (side > 0 ? 0 : Math.PI));
-          const lift = Math.max(0, legStride);
-          ctx.strokeStyle = pal.shade || '#9bb0c0'; ctx.lineWidth = Math.max(2, r * 0.10); ctx.lineCap = 'round';
-          ctx.beginPath(); ctx.moveTo(side * r * 0.26, r * 0.42); ctx.lineTo(side * r * 0.30 + legStride * r * 0.16, r * 0.72 - lift * r * 0.20); ctx.lineTo(side * r * 0.32 + legStride * r * 0.22, r * 0.96 - lift * r * 0.10); ctx.stroke();
-        }
-        ctx.restore();
-      }
-    } else {
-      // For frame-by-frame sprites the artwork carries the pose, but it still
-      // needs a little life so it doesn't read as a static sticker. Only
-      // vertical bob + a tiny breathing scale - never tilt sideways, and
-      // never fights the drawn frames (no extra scale pops).
-      const isSwimmer = m.skin === 'jelly' || m.skin === 'lanternfin' || m.skin === 'kraken' || m.skin === 'turtle' || m.skin === 'serpent' || m.skin === 'urchin';
-      const breatheT = (t * 2.4) + (m.seed || 0) * 0.37;
-      const bob = isSwimmer
-        ? Math.sin(breatheT) * r * 0.05
-        : Math.abs(Math.sin((m.anim || 0) * 4.2)) * r * 0.06;
-      const breath = 1 + Math.sin(breatheT * 1.3) * 0.018;
-      ctx.translate(0, -bob);
-      ctx.scale(breath, breath);
-    }
-
-    // Draw the frame-by-frame creature sprite
-    ctx.save();
-    // Upright posture - no sideways tilting
-    const aspect = spriteImg.width / spriteImg.height;
-    const mult = (m.boss && m.skin === 'kraken') ? 2.55 : (m.boss && m.skin === 'frostgiant') ? 2.45 : (m.boss ? 2.4 : (m.skin === 'crab' || m.skin === 'frostling' ? 2.7 : (m.type === 'troll' ? 2.5 : (m.type === 'imp' ? 2.3 : 2.2))));
-    const fk = (m.animFit && Array.isArray(m.animFit)) ? (m.animFit[0] || 1) : 1;
-    const fy = (m.animFit && Array.isArray(m.animFit)) ? (m.animFit[1] || 0) : 0;
-    const h0 = r * mult * (m.type === 'slimeSmall' ? 0.72 : 1);
-    const h = h0 * fk;
-    const w = h * aspect;
-    // keep the feet planted while the size correction scales about the centre
-    const yOff = -fy * h0;
-
-    let drawImg = spriteImg;
-    if (pal?.flashAmt && pal.flashAmt > 0.3) {
-      drawImg = tintedImage(spriteImg, '#ffffff');
-    } else if (!m.skin && tint?.primary && !m.frameImg) {
-      drawImg = tintedImage(spriteImg, tint.primary);
-    }
-    ctx.imageSmoothingEnabled = true;
-    if (ctx.imageSmoothingQuality) ctx.imageSmoothingQuality = 'high';
-    // Inked contour: one scaled silhouette behind the sprite. Thickness is
-    // tied to the drawn height, so small fry get ~1.5px and bosses ~5px.
-    const edge = Math.min(5, Math.max(1.5, h * 0.032));
-    const contour = silhouetteImage(spriteImg);
-    if (contour && contour !== spriteImg) {
-      ctx.drawImage(contour, -w / 2 - edge, yOff - h / 2 - edge, w + edge * 2, h + edge * 2);
-    }
-    ctx.drawImage(drawImg, -w / 2, yOff - h / 2, w, h);
-    m.spriteH = h;
-    ctx.restore();
-
-    // Fallback over-appendages (ONLY when !m.frameImg)
-    if (!m.frameImg) {
-      if (m.skin === 'pirate' || (!m.skin && m.type === 'skeleton')) {
-        // Simple sword arm fallback
-        ctx.save();
-        const armSwing = Math.sin(step) * 0.35;
-        ctx.translate(r * 0.75, r * 0.05);
-        ctx.rotate(0.3 + (ph === 'windup' ? -1.1 : armSwing));
-        ctx.strokeStyle = pal.glow || '#9ff0ff'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(r * 0.2, -r * 0.6); ctx.stroke();
-        ctx.restore();
-      }
-    }
+    const mult = HAMMER_KINGS.has(m.skin) ? 3.3 : m.boss ? 2.6 : m.skin === 'frostling' || m.skin === 'ram' || m.skin === 'shroomkin' ? 2.7
+      : m.type === 'troll' ? 2.5 : m.type === 'imp' ? 2.3 : 2.2;
+    const h = r * mult * (m.type === 'slimeSmall' ? 0.9 : 1);
+    const w = h * spriteImg.width / spriteImg.height;
+    const top = Math.min(-h / 2, r * 1.2 - h); // tall art stands on its shadow
+    const e = h * INK_PAD;
+    let img = inkedImage(spriteImg, h * px);
+    if (pal.flashAmt > 0.3) img = tintedImage(img, '#ffffff');
+    ctx.imageSmoothingQuality = 'high';
+    const spec = ANIM_SPEC[m.skin] || {};
+    // side-view art swings around instead of flipping in one frame
+    if (spec.side && m.turn) ctx.scale(Math.sign(m.turn) * Math.max(0.2, Math.abs(m.turn)), 1);
+    if (gait.tilt) ctx.rotate(gait.tilt);
+    const x = -w / 2 - e, y = top - e, dw = w + e * 2, dh = h + e * 2;
+    if (gait.step && !spec.rigged && !extraRot) crLegs(ctx, img, x, y, dw, dh, gait.step);
+    else ctx.drawImage(img, x, y, dw, dh);
+    m.spriteH = -2 * top;
+    m.drawnH = h;
   } else if (sp) {
-    // Procedural rig. `grow` lets a rig fill the same footprint the old bitmap
-    // sprite used (tools/measure_species_ink.py measures the ink box), and the
-    // slow breath keeps it alive even while standing still.
-    const grow = sp.grow || 1;
+    // `grow` lets a rig fill a sensible footprint, and the slow breath keeps it
+    // alive even while standing still.
+    const grow = sp.grow || (m.boss ? 1.1 : 1.25);
     const breathe = 1 + Math.sin(t * 3.2 + (m.seed || 0) * 0.6) * 0.02;
-    ctx.save();
-    ctx.scale(grow * breathe, grow * breathe);
-    sp.draw(ctx, m, pal, t, look);
-    ctx.restore();
+    const half = r * RIG_HALF * grow * breathe;
+    ctx.drawImage(rigImage(m, sp, pal, t, look, px * grow), -half, -half, half * 2, half * 2);
     // ink.top is the distance from the rig origin up to the top of the drawing,
     // in r-units: the HP bar uses spriteH to sit exactly above the art.
-    if (sp.ink) m.spriteH = -2 * sp.ink.top * grow * r;
+    m.spriteH = -2 * (sp.ink ? sp.ink.top : -1.2) * grow * r;
   } else if (batImg && m.type === 'imp') {
     const img = tintedImage(batImg, tint?.primary);
     const size = r * 2.5;
@@ -861,12 +947,17 @@ export function drawCreature(ctx, m, tint, t, look, batImg = null, enemyImg = nu
   const flashAmt = m.hitFlash > 0 ? ((m.boss || m.elite) ? 0.3 : 0.85) : 0;
   // stage species may bring its own palette (render/species.js)
   const sp = m.skin && SPECIES[m.skin];
-  if (sp && sp.colors) tint = sp.colors;
+  if (sp && sp.colors) {
+    const primary = crLift(sp.colors.primary);
+    // small bodies are mostly ink line: tint it so they do not turn into black blobs
+    tint = { ...sp.colors, primary, dark: m.boss ? sp.colors.dark : crMix(sp.colors.dark, primary, 0.22) };
+  }
   const pal = crPalette(m, tint, flashAmt);
   const ph = m.action && m.action.phase;
 
   // ground shadow — stays on the ground while a slime leaps, shrinking
-  const lift = (m.z || 0) / (r * 2.2);
+  m.gait = crGait(m, t);
+  const lift = ((m.z || 0) + m.gait.lift) / (r * 2.2);
   ctx.save();
   ctx.globalAlpha = (m.flying ? 0.14 : 0.28) * (1 - lift * 0.5);
   ctx.fillStyle = '#000';
@@ -875,40 +966,7 @@ export function drawCreature(ctx, m, tint, t, look, batImg = null, enemyImg = nu
   ctx.fill();
   ctx.restore();
 
-  // 1. Dynamic movement ripples & footstep shockwaves
-  const runPhase = (m.anim || 0) * 3.5;
-  const ripT = (runPhase % Math.PI) / Math.PI;
-  const ripR = r * (0.35 + ripT * 0.85);
-  const ripAlpha = (1 - ripT) * (m.flying ? 0.15 : 0.38) * (1 - lift * 0.7);
-  ctx.save();
-  ctx.strokeStyle = pal.glow || 'rgba(127, 216, 255, 0.6)';
-  ctx.lineWidth = Math.max(1, 2 * (1 - ripT));
-  ctx.globalAlpha = ripAlpha;
-  ctx.beginPath();
-  ctx.ellipse(m.x, m.y + r * 0.82, ripR, ripR * 0.35, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-
-  // 2. Trailing motion wake lines
-  const spd = Math.hypot(m.vx || 0, m.pvy || m.speed || 80);
-  if (spd > 35 && CONFIG.quality.level >= 2) {
-    ctx.save();
-    ctx.strokeStyle = pal.glow || '#7fd8ff';
-    ctx.lineWidth = 1.4;
-    ctx.globalAlpha = 0.28 * (1 - lift * 0.5);
-    for (const side of [-0.5, 0.5]) {
-      const wx = m.x + side * r * 0.85;
-      const wy = m.y + r * 0.3;
-      const tLen = Math.min(24, spd * 0.15);
-      ctx.beginPath();
-      ctx.moveTo(wx, wy);
-      ctx.lineTo(wx - (m.vx || 0) * 0.04, wy - tLen);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // 3. Fire embers, rising sparks & elemental motion particles
+  // Fire embers, rising sparks & elemental motion particles
   const isFireStage = m.skin === 'kobold' || m.skin === 'firebat' || m.skin === 'magma' || m.enraged;
   if (CONFIG.quality.level >= 2 && (isFireStage || ph === 'burst' || m.elite || m.boss)) {
     ctx.save();
@@ -927,7 +985,7 @@ export function drawCreature(ctx, m, tint, t, look, batImg = null, enemyImg = nu
 
   // soft aura in the stage glow color — keeps every enemy readable on busy
   // backgrounds and makes the horde feel magical
-  if (CONFIG.quality.level >= 2) drawGlow(ctx, m.x, m.y - (m.z || 0), r * 1.5, pal.glow, 0.16);
+  drawGlow(ctx, m.x, m.y - (m.z || 0), r * 2, pal.glow, 0.42);
   if (m.elite) {
     drawGlow(ctx, m.x, m.y, r * 2.1, '#ffcc33', 0.35 + 0.15 * Math.sin(t * 5));
     ctx.save();
@@ -955,12 +1013,11 @@ export function drawCreature(ctx, m, tint, t, look, batImg = null, enemyImg = nu
 
   // afterimages + speed lines while bursting
   if (m.ghosts && m.ghosts.length > 1 && CONFIG.quality.level >= 2) {
-    const ghostPal = crPalette(m, tint, 0.6);
     for (let i = m.ghosts.length - 1; i >= 1; i--) {
       const g = m.ghosts[i];
       ctx.save();
       ctx.globalAlpha = 0.28 * (1 - i / m.ghosts.length);
-      crBody(ctx, { ...m, x: g.x, y: g.y, z: 0, action: null, ghosts: null, windup: 0 }, tint, t, look, batImg, ghostPal, 0, 1, enemyImg);
+      crBody(ctx, { ...m, x: g.x, y: g.y, z: 0, action: null, ghosts: null, windup: 0 }, tint, t, look, batImg, pal, 0, 1, enemyImg);
       ctx.restore();
     }
     const g0 = m.ghosts[m.ghosts.length - 1];
@@ -982,7 +1039,7 @@ export function drawCreature(ctx, m, tint, t, look, batImg = null, enemyImg = nu
 
   crBody(ctx, m, tint, t, look, batImg, pal, m.rot || 0, m.corpseScale || 1, enemyImg);
 
-  // 4. Charging-shot telegraph — swirling energy vortex + lens flare + intense glowing plasma core
+  // Charging-shot telegraph — swirling energy vortex + lens flare + intense glowing plasma core
   const w = m.windup;
   if (w > 0) {
     const oy = m.y + r * (m.boss ? 0.35 : 0.55);
