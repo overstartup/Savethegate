@@ -7,10 +7,9 @@ WORKDIR /src
 
 # Copy just the project files first so `dotnet restore` is cached across
 # builds unless a .csproj actually changes.
-COPY GateWall.sln ./
 COPY src/GateWall.Data/GateWall.Data.csproj src/GateWall.Data/
 COPY src/GateWall.Admin/GateWall.Admin.csproj src/GateWall.Admin/
-RUN dotnet restore GateWall.sln
+RUN dotnet restore src/GateWall.Admin/GateWall.Admin.csproj
 
 # Now copy the rest of the source and publish.
 COPY . .

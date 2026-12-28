@@ -10,6 +10,11 @@ public static class GameRules
     // only knows a player id is refused instead of changing that player's data.
     public static bool OwnsDevice(Player p, string? deviceId) => !string.IsNullOrEmpty(deviceId) && p.DeviceId == deviceId;
 
+    // Android build 6 and older never send a device id. They are let in until legacyUntil,
+    // then refused. A wrong device id is always refused. No date means no exception.
+    public static bool MayWrite(Player p, string? deviceId, DateTime now, DateTime? legacyUntil) =>
+        string.IsNullOrEmpty(deviceId) ? now < legacyUntil : OwnsDevice(p, deviceId);
+
     // Invite codes are derived from the player id (no extra column): "G" +
     // base-36 of an offset multiple, so codes look random but decode exactly.
     // Must match inviteCode() in the game (systems/rewards.js).

@@ -100,6 +100,12 @@ app.MapRazorPages();
 // ---- API Helpers --------------------------------------------------------
 static PlayerDto ToDto(Player p) => new(p.Id, p.Name, p.Email, p.RecoveryCode, p.Coins, p.PowerLevel, p.SpeedLevel, p.FireRateLevel, p.CurrentStage, p.Stickers, p.AdsRemoved);
 
+// For callers that did not prove they own the account: no recovery code, no email.
+static PlayerDto ToSafeDto(Player p) => ToDto(p) with { RecoveryCode = "", Email = null };
+
+var legacyUntil = app.Configuration.GetValue<DateTime?>("LegacyClients:AllowUntil");
+bool CanWrite(Player p, string? deviceId) => MayWrite(p, deviceId, DateTime.UtcNow, legacyUntil);
+
 static string GenerateRecoveryCode()
 {
     const string chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -151,7 +157,7 @@ app.MapPut("/api/players/{id:int}/sync", async (int id, SyncRequest req, GateWal
     var player = await db.Players.FindAsync(id);
     if (player is null) return Results.NotFound();
     if (player.IsBanned) return Results.Forbid();
-    if (!OwnsDevice(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (!CanWrite(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
     if (!string.IsNullOrWhiteSpace(req.Name)) player.Name = req.Name!.Trim().Substring(0, Math.Min(14, req.Name!.Trim().Length));
     if (req.Email is not null) player.Email = string.IsNullOrWhiteSpace(req.Email) ? null : req.Email.Trim();
@@ -164,7 +170,7 @@ app.MapPut("/api/players/{id:int}/sync", async (int id, SyncRequest req, GateWal
     player.LastSeenAt = DateTime.UtcNow;
 
     await db.SaveChangesAsync();
-    return Results.Ok(ToDto(player));
+    return Results.Ok(OwnsDevice(player, req.DeviceId) ? ToDto(player) : ToSafeDto(player));
 })
 .WithName("SyncPlayer")
 .AllowAnonymous()
@@ -337,7 +343,7 @@ app.MapPost("/api/store/verify", async (StoreVerificationRequest req, GateWallDb
         {
             player.AdsRemoved = true;
             await db.SaveChangesAsync();
-            return Results.Ok(ToDto(player));
+            return Results.Ok(ToSafeDto(player));
         }
         return Results.Conflict("Transaction already processed.");
     }
@@ -375,7 +381,7 @@ app.MapPost("/api/store/verify", async (StoreVerificationRequest req, GateWallDb
         // Two requests for the same purchase raced. The unique key let only one through.
         return Results.Conflict("Transaction already processed.");
     }
-    return Results.Ok(ToDto(player));
+    return Results.Ok(ToSafeDto(player));
 })
 .WithName("VerifyStoreReceipt")
 .AllowAnonymous()
@@ -401,7 +407,7 @@ app.MapGet("/api/invite/{id:int}", async (int id, GateWallDbContext db) =>
 app.MapPost("/api/invite/claim", async (InviteClaimRequest req, GateWallDbContext db, IConfiguration config) =>
 {
     var player = await db.Players.FindAsync(req.PlayerId);
-    if (player is null || player.IsBanned || !OwnsDevice(player, req.DeviceId)) return Results.NotFound("Unknown player.");
+    if (player is null || player.IsBanned || !CanWrite(player, req.DeviceId)) return Results.NotFound("Unknown player.");
     var inviterId = DecodeInviteCode(req.Code);
     if (inviterId is null || inviterId == player.Id) return Results.BadRequest("That code doesn't work.");
     var inviter = await db.Players.FindAsync(inviterId.Value);
@@ -432,7 +438,7 @@ app.MapPost("/api/invite/claim", async (InviteClaimRequest req, GateWallDbContex
 app.MapPost("/api/invite/collect", async (InviteCollectRequest req, GateWallDbContext db, IConfiguration config) =>
 {
     var player = await db.Players.FindAsync(req.PlayerId);
-    if (player is null || player.IsBanned || !OwnsDevice(player, req.DeviceId)) return Results.NotFound();
+    if (player is null || player.IsBanned || !CanWrite(player, req.DeviceId)) return Results.NotFound();
     var each = config.GetValue<int?>("Invite:YouGet") ?? 1000;
     // Flip the unpaid claims in one statement; only the rows this call flipped are paid.
     var flipped = await db.InviteClaims
@@ -454,9 +460,9 @@ app.MapPost("/api/scores", async (ScoreSubmission req, GateWallDbContext db) =>
     var player = await db.Players.FindAsync(req.PlayerId);
     if (player is null) return Results.NotFound("Unknown PlayerId — call /api/players/register first.");
     if (player.IsBanned) return Results.Forbid();
-    if (!OwnsDevice(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (!CanWrite(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (!ScoreOk(req.Score, req.StageReached)) return Results.BadRequest("Bad score.");
-    if (await TooSoonForScore(db, req.PlayerId)) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+    if (TooSoon(await db.Scores.Where(s => s.PlayerId == req.PlayerId).MaxAsync(s => (DateTime?)s.CreatedAt))) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
 
     var entry = new ScoreEntry { PlayerId = req.PlayerId, Score = req.Score, StageReached = req.StageReached };
     db.Scores.Add(entry);
@@ -514,8 +520,8 @@ app.MapPost("/api/challenge/score", async (ChallengeScoreSubmission req, GateWal
     var player = await db.Players.FindAsync(req.PlayerId);
     if (player is null) return Results.NotFound("Unknown PlayerId — call /api/players/register first.");
     if (player.IsBanned) return Results.Forbid();
-    if (!OwnsDevice(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    if (await TooSoonForScore(db, req.PlayerId)) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+    if (!CanWrite(player, req.DeviceId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (TooSoon(await db.ChallengeScores.Where(c => c.PlayerId == req.PlayerId).MaxAsync(c => (DateTime?)c.CreatedAt))) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
 
     var entry = new ChallengeScore { PlayerId = req.PlayerId, Day = req.Day, Score = req.Score };
     db.ChallengeScores.Add(entry);
@@ -563,12 +569,8 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", time = DateTime.
 
 app.Run();
 
-// One score per player every 10 seconds, so a script can't flood the table.
-static async Task<bool> TooSoonForScore(GateWallDbContext db, int playerId)
-{
-    var last = await db.Scores.Where(s => s.PlayerId == playerId).MaxAsync(s => (DateTime?)s.CreatedAt);
-    return last is not null && DateTime.UtcNow - last.Value < TimeSpan.FromSeconds(10);
-}
+// One score per player and board every 10 seconds, so a script can't flood the table.
+static bool TooSoon(DateTime? last) => DateTime.UtcNow - last < TimeSpan.FromSeconds(10);
 
 // ---- DTOs -----------------------------------------------------------
 record RegisterRequest(string DeviceId, string? Name, string? Email);
